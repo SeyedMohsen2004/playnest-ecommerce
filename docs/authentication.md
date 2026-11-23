@@ -1,19 +1,17 @@
 # Authentication and Browser Sessions
 
-PlayNest uses direct phone-number registration and short-lived JWT access
+PlayNest uses phone-number registration with SMS OTP verification and short-lived JWT access
 tokens. The browser never receives a refresh token in JSON: refresh sessions
 live only in an HttpOnly cookie, while access tokens exist only in JavaScript
 runtime memory.
 
 ## Security invariants
 
-- Registration atomically creates a new active, phone-verified account after
-  profile, phone, and Django password validation. It never updates an existing
-  account and does not invoke SMS or OTP delivery.
-- Registration and login issue the same hardened browser session: `{access,
-  user}` in JSON and a tracked refresh token only in an HttpOnly cookie.
-- The retained OTP compatibility endpoints operate only on eligible historical
-  pending registrations and are not used by the storefront registration flow.
+- Registration validates the profile and password, creates or reuses an inactive
+  pending account, and sends a hashed OTP. It never issues tokens before
+  verification and never updates an existing verified account.
+- Registration verification and login issue the same hardened browser session:
+  `{access, user}` in JSON and a tracked refresh token only in an HttpOnly cookie.
 - OTP plaintext exists only transiently while calling the delivery adapter. The
   database stores a Django password hash; responses, admin, and logs omit both
   codes and hashes.
@@ -31,27 +29,33 @@ runtime memory.
 - Passwords, OTPs, JWTs, provider keys, and complete authentication payloads
   must not be logged.
 
-## Storefront registration
+## Storefront registration and password recovery
 
 `POST /api/v1/accounts/register/` validates the profile and Django password
-rules, stores the password through Django's password hasher, and atomically
-creates an active, phone-verified user. It returns HTTP 201 with `{access, user}`
-and sets the tracked refresh token only as an HttpOnly cookie. The storefront
-does not call an SMS adapter, create a `PhoneOTP`, show a verification page, or
-offer a resend action. A duplicate phone number returns a validation error and
-cannot change the existing user's profile or password.
+rules, stores only a password hash in the pending OTP snapshot, and returns
+HTTP 202 without tokens. `POST /api/v1/accounts/register/verify/` activates the
+account only after the latest delivered OTP is consumed, then returns
+`{access, user}` and sets the tracked refresh token only as an HttpOnly cookie.
+`POST /api/v1/accounts/register/resend/` applies the same database-backed
+cooldown and rolling send limits. A duplicate verified phone number is rejected
+without changing the existing account.
 
-## Dormant OTP compatibility
+`POST /api/v1/accounts/password-reset/` always returns the same HTTP 202 response
+for valid phone input. Only active, phone-verified users receive a reset OTP.
+`POST /api/v1/accounts/password-reset/confirm/` validates and atomically applies
+the new password, consumes the OTP once, and blacklists existing refresh
+sessions; it never creates a session automatically. Public OTP issuance uses a
+PostgreSQL-backed IP throttle and never trusts arbitrary `X-Forwarded-For`.
+The default identity is `REMOTE_ADDR`; behind a proxy this may be the proxy or
+container address until a trusted, header-sanitizing proxy policy is explicitly
+configured. No production per-client IP fidelity is assumed here.
 
-`POST /api/v1/accounts/register/verify/` and
-`POST /api/v1/accounts/register/resend/` remain available to avoid an
-unnecessary compatibility or migration change. Normal storefront registration
-does not create the pending state these endpoints require.
+## Provider configuration
 
-When explicitly used for an eligible historical pending registration, the OTP
-service stores only a code hash and calls the SMS adapter outside the database
-transaction. A successfully delivered candidate supersedes the prior eligible
-OTP under the pending user's row lock.
+The existing registration verification/resend endpoints remain available. The
+OTP service stores only a code hash and calls the SMS adapter outside the
+database transaction. A successfully delivered candidate supersedes the prior
+eligible OTP under the pending user's row lock.
 
 Provider failure or an uncertain provider response leaves the new OTP unusable
 and returns HTTP 503. The console adapter never prints or delivers the code and
@@ -79,7 +83,7 @@ block duration have elapsed.
 
 ## Cookie refresh, logout, and CSRF
 
-Registration, login, and successful compatibility OTP verification return
+Successful OTP verification and login return
 `{access, user}` and set one non-rotating refresh token cookie. Non-rotation
 avoids stale cross-tab responses overwriting newer cookies. Logout blacklists
 that refresh token through SimpleJWT and clears the cookie; access tokens remain
@@ -108,6 +112,10 @@ first calls `GET /api/v1/accounts/csrf/`, then sends the returned token in
 `credentials: include`. Bearer-authenticated commerce requests remain
 independent of CSRF. Credentialed CORS is enabled only for the existing explicit
 `CORS_ALLOWED_ORIGINS`; wildcard origins are not used.
+
+Password reset blacklists all outstanding refresh sessions for the user. Access
+tokens are stateless and remain valid until their configured short expiry; this
+flow does not claim immediate access-token revocation.
 
 ## Operational compatibility
 

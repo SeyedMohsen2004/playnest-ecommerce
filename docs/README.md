@@ -9,7 +9,7 @@ an opt-in production deployment workflow.
   payment invariants, canonical row-lock ordering, coupon reservations,
   idempotency, and manual-review behavior.
 - [Authentication and Browser Sessions](authentication.md) documents direct
-  registration, dormant hashed-OTP compatibility rules, login throttling,
+  SMS OTP registration/password recovery, hashed OTP rules, login throttling,
   HttpOnly refresh cookies, logout revocation, and CSRF handling.
 - [Production Deployment](deployment.md) documents prerequisites, backups,
   explicit migrations, static collection, health checks, reverse-proxy trust,

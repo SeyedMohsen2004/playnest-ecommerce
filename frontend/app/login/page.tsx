@@ -82,7 +82,7 @@ export default function LoginPage() {
         >
           {isSubmitting ? "در حال ورود..." : "ورود"}
         </Button>
-        <Link className="block text-center text-sm font-bold text-coral" href="#">
+        <Link className="block text-center text-sm font-bold text-coral" href="/forgot-password">
           رمز عبور را فراموش کرده‌اید؟
         </Link>
       </form>

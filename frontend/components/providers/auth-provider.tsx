@@ -41,7 +41,7 @@ type AuthContextValue = {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (payload: LoginPayload) => Promise<void>;
-  register: (payload: RegisterPayload) => Promise<void>;
+  register: (payload: RegisterPayload) => Promise<PendingRegistrationResponse>;
   verifyRegistration: (payload: VerifyRegistrationPayload) => Promise<void>;
   resendRegistration: (
     payload: ResendRegistrationPayload,
@@ -107,9 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const register = useCallback(async (payload: RegisterPayload) => {
-    const response = await registerUser(payload);
-    replaceSessionAccessToken(response.access);
-    setUser(response.user);
+    return registerUser(payload);
   }, []);
 
   const verify = useCallback(async (payload: VerifyRegistrationPayload) => {

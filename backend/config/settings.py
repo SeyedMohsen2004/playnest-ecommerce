@@ -157,7 +157,7 @@ CORS_ALLOWED_ORIGINS = csv_config(
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = csv_config("CSRF_TRUSTED_ORIGINS")
 
-SMS_PROVIDER = config("SMS_PROVIDER", default="console").lower()
+SMS_PROVIDER = config("SMS_PROVIDER", default="disabled").lower()
 SMS_CONSOLE_ALLOWED = explicit_bool_config("SMS_CONSOLE_ALLOWED", default=DEBUG)
 if not DEBUG and (SMS_PROVIDER == "console" or SMS_CONSOLE_ALLOWED):
     raise ImproperlyConfigured(
@@ -173,6 +173,8 @@ OTP_RESEND_COOLDOWN_SECONDS = positive_int_config(
 OTP_MAX_ATTEMPTS = positive_int_config("OTP_MAX_ATTEMPTS", default=5)
 OTP_MAX_SENDS_PER_WINDOW = positive_int_config("OTP_MAX_SENDS_PER_WINDOW", default=5)
 OTP_SEND_WINDOW_SECONDS = positive_int_config("OTP_SEND_WINDOW_SECONDS", default=3600)
+OTP_IP_MAX_ATTEMPTS = positive_int_config("OTP_IP_MAX_ATTEMPTS", default=10)
+OTP_IP_WINDOW_SECONDS = positive_int_config("OTP_IP_WINDOW_SECONDS", default=900)
 LOGIN_MAX_ATTEMPTS = positive_int_config("LOGIN_MAX_ATTEMPTS", default=5)
 LOGIN_FAILURE_WINDOW_SECONDS = positive_int_config(
     "LOGIN_FAILURE_WINDOW_SECONDS", default=900

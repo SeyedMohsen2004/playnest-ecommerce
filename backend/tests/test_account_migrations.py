@@ -67,9 +67,9 @@ def test_auth_hardening_migration_preserves_users_and_invalidates_plaintext_otp(
         "--verbosity=0",
     )
 
-    assert applied_account_migrations(database_name, config)[-1] == (
-        "0002_auth_session_hardening"
-    )
+    applied_migrations = applied_account_migrations(database_name, config)
+    assert "0002_auth_session_hardening" in applied_migrations
+    assert applied_migrations[-1] == "0003_password_reset_purpose"
     with database_connection(database_name, config) as connection:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -115,7 +115,7 @@ def test_fresh_auth_migration_graph_applies_from_zero(disposable_postgres_databa
 
     assert check.returncode == 0
     assert applied_account_migrations(database_name, config)[-1] == (
-        "0002_auth_session_hardening"
+        "0003_password_reset_purpose"
     )
 
 

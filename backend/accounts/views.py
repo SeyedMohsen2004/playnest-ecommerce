@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.middleware.csrf import get_token
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
@@ -23,6 +24,8 @@ from accounts.serializers import (
     LoginSerializer,
     MessageSerializer,
     PendingRegistrationResponseSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
     RegisterErrorResponseSerializer,
     RegisterSerializer,
     ResendRegistrationSerializer,
@@ -32,15 +35,23 @@ from accounts.serializers import (
 from accounts.services import (
     OTPDeliveryUnavailable,
     OTPRateLimited,
+    PasswordResetUnavailable,
     RegistrationUnavailable,
     VerificationStatus,
     authenticate_with_throttle,
+    consume_public_otp_ip_throttle,
+    issue_password_reset_otp,
+    reset_password_with_otp,
+    issue_registration_otp,
     resend_registration_otp,
     verify_registration_otp,
 )
 
 GENERIC_AUTH_ERROR = "Invalid phone number or password."
 GENERIC_OTP_ERROR = "Invalid or expired verification code."
+GENERIC_PASSWORD_RESET_MESSAGE = (
+    "If the account is eligible, a password reset code was sent."
+)
 
 
 def _refresh_cookie_options():
@@ -109,23 +120,50 @@ class RegisterView(APIView):
     @extend_schema(
         request=RegisterSerializer,
         responses={
-            201: AuthResponseSerializer,
+            202: PendingRegistrationResponseSerializer,
             400: RegisterErrorResponseSerializer,
+            429: ErrorResponseSerializer,
+            503: ErrorResponseSerializer,
         },
         description=(
-            "Creates an active customer account after validating the profile and "
-            "password, returns a short-lived access token, and sets the refresh "
-            "token only in an HttpOnly cookie. Existing accounts are never updated. "
-            "Requires a valid CSRF cookie/header pair."
+            "Creates or reuses a pending inactive registration and sends an OTP. "
+            "No token is issued until the OTP is verified. Requires CSRF protection."
         ),
     )
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user = serializer.save()
-        return authenticated_response(
-            user,
-            response_status=status.HTTP_201_CREATED,
+        ip_retry_after = consume_public_otp_ip_throttle(request)
+        if ip_retry_after:
+            return Response(
+                {"detail": "Please try again later.", "retry_after": ip_retry_after},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        try:
+            retry_after = issue_registration_otp(
+                serializer.validated_data["phone_number"],
+                serializer.registration_data(),
+            )
+        except RegistrationUnavailable as exc:
+            raise serializers.ValidationError({"phone_number": str(exc)}) from exc
+        except OTPRateLimited as exc:
+            return Response(
+                {
+                    "detail": "Please wait before requesting another code.",
+                    "retry_after": exc.retry_after,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except OTPDeliveryUnavailable as exc:
+            return Response(
+                {"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE
+            )
+        return Response(
+            {
+                "message": "If the registration is eligible, a code was sent.",
+                "retry_after": retry_after,
+            },
+            status=status.HTTP_202_ACCEPTED,
         )
 
 
@@ -171,6 +209,12 @@ class ResendRegistrationView(APIView):
     def post(self, request):
         serializer = ResendRegistrationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        ip_retry_after = consume_public_otp_ip_throttle(request)
+        if ip_retry_after:
+            return Response(
+                {"detail": "Please try again later.", "retry_after": ip_retry_after},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         try:
             retry_after = resend_registration_otp(
                 serializer.validated_data["phone_number"]
@@ -204,6 +248,77 @@ class ResendRegistrationView(APIView):
             },
             status=status.HTTP_202_ACCEPTED,
         )
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class PasswordResetRequestView(APIView):
+    permission_classes = (AllowAny,)
+
+    @extend_schema(
+        request=PasswordResetRequestSerializer,
+        responses={
+            202: PendingRegistrationResponseSerializer,
+            429: ErrorResponseSerializer,
+        },
+        description=(
+            "Accepts a password-reset request without revealing whether the phone "
+            "number belongs to an account. An OTP is sent only for eligible users."
+        ),
+    )
+    def post(self, request):
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        retry_after = consume_public_otp_ip_throttle(request)
+        if retry_after:
+            return Response(
+                {"detail": "Please try again later.", "retry_after": retry_after},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        try:
+            otp_retry_after = issue_password_reset_otp(
+                serializer.validated_data["phone_number"]
+            )
+        except OTPRateLimited:
+            otp_retry_after = settings.OTP_RESEND_COOLDOWN_SECONDS
+        except (OTPDeliveryUnavailable, PasswordResetUnavailable):
+            # Keep provider failures indistinguishable from unknown/ineligible users.
+            otp_retry_after = settings.OTP_RESEND_COOLDOWN_SECONDS
+        return Response(
+            {
+                "message": GENERIC_PASSWORD_RESET_MESSAGE,
+                "retry_after": otp_retry_after or settings.OTP_RESEND_COOLDOWN_SECONDS,
+            },
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class PasswordResetConfirmView(APIView):
+    permission_classes = (AllowAny,)
+
+    @extend_schema(
+        request=PasswordResetConfirmSerializer,
+        responses={200: MessageSerializer, 400: ErrorResponseSerializer},
+        description=(
+            "Consumes the latest eligible password-reset OTP, changes the password "
+            "atomically, and revokes existing refresh sessions."
+        ),
+    )
+    def post(self, request):
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            result = reset_password_with_otp(
+                data["phone_number"], data["code"], data["new_password"]
+            )
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                {"new_password": exc.messages}
+            ) from exc
+        if result.status is not VerificationStatus.VERIFIED:
+            raise serializers.ValidationError({"code": GENERIC_OTP_ERROR})
+        return Response({"message": "Password reset successfully."})
 
 
 @method_decorator(csrf_protect, name="dispatch")

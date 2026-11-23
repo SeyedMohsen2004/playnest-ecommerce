@@ -67,11 +67,10 @@ not supplied while building `next.config.ts`: host Nginx already routes public
 `/api/` and `/media/` requests before they reach Next.js, so production browser
 rewrites are unnecessary.
 
-Normal storefront registration does not use SMS. `SMS_PROVIDER=disabled`, an
-empty Kavenegar key, and `SMS_CONSOLE_ALLOWED=False` are the safe default. The
-dormant OTP compatibility endpoints fail closed with a service-unavailable
-response. Configure Kavenegar only if those endpoints are deliberately restored
-after a separate review.
+SMS OTP registration and password recovery are fail-closed by default:
+`SMS_PROVIDER=disabled`, an empty Kavenegar key, and `SMS_CONSOLE_ALLOWED=False`
+are the safe default. Configure Kavenegar only when SMS delivery is deliberately
+enabled after a separate review and credentials are supplied outside Git.
 
 Keep `DJANGO_SECURE_SSL_REDIRECT=False` during this transition because host
 Nginx already owns HTTP-to-HTTPS policy. Set

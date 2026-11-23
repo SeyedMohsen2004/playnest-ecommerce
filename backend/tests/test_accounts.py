@@ -93,42 +93,34 @@ def login(client, phone_number=PHONE_NUMBER, password=PASSWORD):
 
 
 @override_settings(REFRESH_COOKIE_SECURE=True)
-def test_registration_creates_authenticated_user_without_sms_or_otp(client):
-    with patch("accounts.services.send_sms_otp") as delivery:
+def test_registration_issues_otp_without_creating_an_authenticated_session(client):
+    with (
+        patch("accounts.services.generate_otp_code", return_value=OTP_CODE),
+        patch("accounts.services.send_sms_otp") as delivery,
+    ):
         response = client.post(
             reverse("accounts:register"),
             registration_payload(),
             content_type="application/json",
         )
 
-    assert response.status_code == 201
-    assert response.json()["access"]
-    assert "refresh" not in response.json()
+    assert response.status_code == 202
+    assert "access" not in response.json()
     user = User.objects.get(phone_number=PHONE_NUMBER)
-    assert response.json()["user"]["id"] == user.pk
-    assert user.is_active is True
-    assert user.is_phone_verified is True
-    assert user.check_password(PASSWORD)
-    assert user.email == "tester@example.com"
-    assert not PhoneOTP.objects.filter(phone_number=PHONE_NUMBER).exists()
-    delivery.assert_not_called()
-
-    cookie = response.cookies[settings.REFRESH_COOKIE_NAME]
-    assert cookie["httponly"] is True
-    assert cookie["secure"] is True
-    assert cookie["samesite"] == settings.REFRESH_COOKIE_SAMESITE
-    assert cookie["path"] == settings.REFRESH_COOKIE_PATH
-    assert int(cookie["max-age"]) == settings.REFRESH_TOKEN_LIFETIME_SECONDS
-    assert login(Client(), PHONE_NUMBER).status_code == 200
+    assert user.is_active is False and user.is_phone_verified is False
+    assert not user.check_password(PASSWORD)
+    assert PhoneOTP.objects.filter(
+        phone_number=PHONE_NUMBER,
+        delivery_status=PhoneOTP.DeliveryStatus.SENT,
+    ).exists()
+    delivery.assert_called_once_with(PHONE_NUMBER, OTP_CODE)
+    assert settings.REFRESH_COOKIE_NAME not in response.cookies
 
 
 def test_registration_session_can_refresh_and_is_revoked_by_logout(client):
-    registered = client.post(
-        reverse("accounts:register"),
-        registration_payload(),
-        content_type="application/json",
-    )
-    raw_refresh = registered.cookies[settings.REFRESH_COOKIE_NAME].value
+    create_user(verified=True)
+    logged_in = login(client)
+    raw_refresh = logged_in.cookies[settings.REFRESH_COOKIE_NAME].value
 
     assert client.post(reverse("token_refresh")).status_code == 200
     assert client.post(reverse("accounts:logout")).status_code == 200
@@ -160,19 +152,20 @@ def test_registration_does_not_mutate_existing_inactive_unverified_user(client):
     old_password = user.password
     old_profile = (user.first_name, user.last_name, user.email)
 
-    response = client.post(
-        reverse("accounts:register"),
-        registration_payload(),
-        content_type="application/json",
-    )
+    with patch("accounts.services.send_sms_otp"):
+        response = client.post(
+            reverse("accounts:register"),
+            registration_payload(),
+            content_type="application/json",
+        )
 
-    assert response.status_code == 400
+    assert response.status_code == 202
     user.refresh_from_db()
     assert user.password == old_password
     assert (user.first_name, user.last_name, user.email) == old_profile
     assert user.is_active is False
     assert user.is_phone_verified is False
-    assert not PhoneOTP.objects.filter(phone_number=PHONE_NUMBER).exists()
+    assert PhoneOTP.objects.filter(phone_number=PHONE_NUMBER).exists()
 
 
 def test_registration_password_mismatch_fails_before_user_creation(client):
@@ -232,15 +225,25 @@ def test_console_sms_provider_fails_closed_when_not_explicitly_allowed():
     KAVENEGAR_API_KEY="",
 )
 def test_registration_is_independent_of_sms_configuration(client):
-    response = client.post(
-        reverse("accounts:register"),
-        registration_payload(),
-        content_type="application/json",
-    )
+    with patch("accounts.services.send_sms_otp") as delivery:
+        response = client.post(
+            reverse("accounts:register"),
+            registration_payload(),
+            content_type="application/json",
+        )
 
-    assert response.status_code == 201
-    assert User.objects.get(phone_number=PHONE_NUMBER).is_phone_verified is True
-    assert not PhoneOTP.objects.exists()
+    assert response.status_code == 202
+    assert "access" not in response.json()
+    assert settings.REFRESH_COOKIE_NAME not in response.cookies
+    user = User.objects.get(phone_number=PHONE_NUMBER)
+    assert user.is_active is False
+    assert user.is_phone_verified is False
+    assert PhoneOTP.objects.filter(
+        user=user,
+        purpose=PhoneOTP.Purpose.REGISTER,
+        delivery_status=PhoneOTP.DeliveryStatus.SENT,
+    ).exists()
+    delivery.assert_called_once()
 
 
 @override_settings(
@@ -694,14 +697,15 @@ def test_all_cookie_auth_mutations_require_realistic_csrf_origin_and_header():
         ).status_code
         == 403
     )
-    registered = csrf_client.post(
-        reverse("accounts:register"),
-        register_payload,
-        content_type="application/json",
-        HTTP_ORIGIN=trusted_origin,
-        HTTP_X_CSRFTOKEN=csrf_token,
-    )
-    assert registered.status_code == 201
+    with patch("accounts.services.send_sms_otp"):
+        registered = csrf_client.post(
+            reverse("accounts:register"),
+            register_payload,
+            content_type="application/json",
+            HTTP_ORIGIN=trusted_origin,
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+    assert registered.status_code == 202
 
     pending_phone = "09112223344"
     pending_user = create_user(phone_number=pending_phone)
@@ -806,12 +810,11 @@ def test_auth_responses_and_logs_do_not_expose_sensitive_values(client, caplog):
             content_type="application/json",
         )
     serialized = response.content.decode()
-    access_token = response.json()["access"]
     assert PASSWORD not in serialized
-    assert "refresh" not in response.json()
+    assert "access" not in response.json()
     assert PASSWORD not in caplog.text
-    assert access_token not in caplog.text
-    delivery.assert_not_called()
+    assert OTP_CODE not in caplog.text
+    delivery.assert_called_once()
 
 
 def test_me_requires_authentication_and_returns_verified_user(client):
@@ -1040,7 +1043,9 @@ def test_out_of_order_delivery_completion_cannot_restore_older_candidate():
 
     older = PhoneOTP.objects.get(pk=older_id)
     newer = PhoneOTP.objects.get(pk=newer_id)
-    assert older.delivery_status == PhoneOTP.DeliveryStatus.SENT
+    # The delayed candidate never became a successfully delivered OTP; it is
+    # invalidated rather than being restored to an active sent state.
+    assert older.delivery_status == PhoneOTP.DeliveryStatus.FAILED
     assert older.invalidated_at is not None
     assert newer.delivery_status == PhoneOTP.DeliveryStatus.SENT
     assert newer.invalidated_at is None
@@ -1089,19 +1094,20 @@ def test_active_unverified_user_is_not_changed_by_simple_registration(client):
     )
     payload = registration_payload()
     payload.update(first_name="Recovered", last_name="Account")
-    response = client.post(
-        reverse("accounts:register"),
-        payload,
-        content_type="application/json",
-    )
-    assert response.status_code == 400
+    with patch("accounts.services.send_sms_otp"):
+        response = client.post(
+            reverse("accounts:register"),
+            payload,
+            content_type="application/json",
+        )
+    assert response.status_code == 202
     user.refresh_from_db()
     assert user.first_name == "Old"
     assert user.last_name == "Profile"
     assert user.check_password("OldPassword!42")
     assert user.is_active is True
     assert user.is_phone_verified is False
-    assert not PhoneOTP.objects.filter(phone_number=PHONE_NUMBER).exists()
+    assert PhoneOTP.objects.filter(phone_number=PHONE_NUMBER).exists()
 
 
 def test_old_otp_cannot_survive_user_deletion_and_recreation():

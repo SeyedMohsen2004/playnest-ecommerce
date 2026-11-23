@@ -73,6 +73,7 @@ class User(AbstractBaseUser, PermissionsMixin):
 class PhoneOTP(models.Model):
     class Purpose(models.TextChoices):
         REGISTER = "register", "Register"
+        PASSWORD_RESET = "password_reset", "Password reset"
 
     class DeliveryStatus(models.TextChoices):
         PENDING = "pending", "Pending"

@@ -7,9 +7,9 @@ def test_openapi_contract_documents_redirects_and_excludes_payment_secrets():
     schemas = schema["components"]["schemas"]
 
     register = paths["/api/v1/accounts/register/"]["post"]
-    assert set(register["responses"]) == {"201", "400"}
-    assert register["responses"]["201"]["content"]["application/json"]["schema"] == {
-        "$ref": "#/components/schemas/AuthResponse"
+    assert set(register["responses"]) == {"202", "400", "429", "503"}
+    assert register["responses"]["202"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/PendingRegistrationResponse"
     }
     assert "refresh" not in schemas["AuthResponse"]["properties"]
     verify = paths["/api/v1/accounts/register/verify/"]["post"]
@@ -17,6 +17,13 @@ def test_openapi_contract_documents_redirects_and_excludes_payment_secrets():
     auth_fields = schemas["AuthResponse"]["properties"]
     assert set(auth_fields) == {"access", "user"}
     assert "refresh" not in auth_fields
+    assert set(paths["/api/v1/accounts/password-reset/"]["post"]["responses"]) == {
+        "202",
+        "429",
+    }
+    assert set(
+        paths["/api/v1/accounts/password-reset/confirm/"]["post"]["responses"]
+    ) == {"200", "400"}
     refresh = paths["/api/v1/auth/token/refresh/"]["post"]
     assert "requestBody" not in refresh
     assert set(refresh["responses"]) == {"200", "401"}

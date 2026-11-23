@@ -118,7 +118,8 @@ client branding, product data, customer data, or commercial operations.
 - Persian-first, responsive RTL storefront built with the Next.js App Router.
 - Product catalog with categories, brands, images, search, filtering, sorting,
   homepage merchandising, wishlist, ratings, and reviews.
-- Direct phone-number registration with Django password validation,
+- SMS-verified phone-number registration and password recovery with Django
+  password validation,
   database-backed login controls, runtime-only access tokens, and HttpOnly
   refresh sessions.
 - Authenticated cart, coupon preview, shipping-rate calculation, checkout, and
@@ -127,8 +128,8 @@ client branding, product data, customer data, or commercial operations.
   shipped, delivered, and cancelled states.
 - Real ZarinPal request, browser callback, server-side verification, and
   storefront redirect flow; sandbox mode is available for development.
-- Dormant compatibility endpoints retain the hardened, hashed OTP lifecycle and
-  configurable SMS adapters without making SMS part of storefront registration.
+- Hashed OTP registration/password recovery with configurable SMS adapters;
+  `SMS_PROVIDER=disabled` remains the safe default.
 - Administrative workflows for users, products, orders, payments, shipping,
   coupons, homepage slots, reviews, and inventory.
 - Local development seed data and a guarded Excel/image product-import command.

@@ -34,6 +34,12 @@ const NETWORK_ERROR =
   "ارتباط با سرور برقرار نشد. لطفاً دوباره تلاش کنید.";
 const SERVER_ERROR =
   "مشکلی در سرور پیش آمد. لطفاً کمی بعد دوباره تلاش کنید.";
+const OTP_ERROR =
+  "کد تأیید نامعتبر یا منقضی شده است. لطفاً کد جدیدی درخواست کنید.";
+const OTP_RATE_LIMIT_ERROR =
+  "تعداد درخواست کد بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.";
+const OTP_DELIVERY_ERROR =
+  "ارسال پیامک در حال حاضر در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.";
 
 function isApiError(error: unknown): error is ApiErrorLike {
   return (
@@ -147,6 +153,25 @@ function localizeMessage(entry: ErrorEntry): string | null {
     return "تعداد تلاش‌ها بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.";
   }
 
+  if (normalized.includes("invalid or expired verification code")) {
+    return OTP_ERROR;
+  }
+
+  if (
+    normalized.includes("please wait before requesting another code") ||
+    normalized.includes("please try again later")
+  ) {
+    return OTP_RATE_LIMIT_ERROR;
+  }
+
+  if (
+    normalized.includes("verification delivery is temporarily unavailable") ||
+    normalized.includes("otp delivery could not be confirmed") ||
+    normalized.includes("otp delivery is unavailable")
+  ) {
+    return OTP_DELIVERY_ERROR;
+  }
+
   if (
     normalized === "this field is required." ||
     normalized === "this field may not be blank." ||
@@ -166,7 +191,8 @@ function localizeMessage(entry: ErrorEntry): string | null {
   if (
     normalized.includes("already uses this phone number") ||
     normalized.includes("phone number already exists") ||
-    normalized.includes("user with this phone number already exists")
+    normalized.includes("user with this phone number already exists") ||
+    normalized.includes("registration cannot update this account")
   ) {
     return "این شماره موبایل قبلاً ثبت شده است. لطفاً وارد حساب خود شوید.";
   }
@@ -286,8 +312,14 @@ export function getFriendlyApiError(
   }
 
   if (isApiError(error)) {
+    const messages = collectErrorEntries(error.data)
+      .map(localizeMessage)
+      .filter((message): message is string => Boolean(message));
+
     if (error.status >= 500) {
-      return SERVER_ERROR;
+      return messages.includes(OTP_DELIVERY_ERROR)
+        ? OTP_DELIVERY_ERROR
+        : SERVER_ERROR;
     }
     if (error.status === 401) {
       return "برای انجام این کار ابتدا وارد حساب کاربری شوید.";
@@ -299,12 +331,10 @@ export function getFriendlyApiError(
       return "اطلاعات موردنظر پیدا نشد.";
     }
     if (error.status === 429) {
-      return "تعداد تلاش‌ها بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.";
+      return messages.includes(OTP_RATE_LIMIT_ERROR)
+        ? OTP_RATE_LIMIT_ERROR
+        : "تعداد تلاش‌ها بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.";
     }
-
-    const messages = collectErrorEntries(error.data)
-      .map(localizeMessage)
-      .filter((message): message is string => Boolean(message));
 
     return [...new Set(messages)].slice(0, 3).join(" ") || fallbackMessage;
   }
@@ -314,6 +344,24 @@ export function getFriendlyApiError(
     .filter((message): message is string => Boolean(message));
 
   return [...new Set(messages)].slice(0, 3).join(" ") || fallbackMessage;
+}
+
+export function getRetryAfterSeconds(error: unknown) {
+  if (!isApiError(error)) return 0;
+
+  const data = error.data;
+  if (!data || typeof data !== "object") return 0;
+
+  const retryAfter = (data as { retry_after?: unknown }).retry_after;
+  if (
+    typeof retryAfter !== "number" ||
+    !Number.isFinite(retryAfter) ||
+    retryAfter <= 0
+  ) {
+    return 0;
+  }
+
+  return Math.ceil(retryAfter);
 }
 
 function formatStockMessage(availableStock?: number | null) {

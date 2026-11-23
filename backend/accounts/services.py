@@ -8,10 +8,15 @@ from hmac import new as hmac_new
 
 from django.conf import settings
 from django.contrib.auth import authenticate
+from django.contrib.auth import password_validation
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
 
 from accounts.models import LoginThrottle, PhoneOTP, User
 
@@ -97,6 +102,10 @@ class OTPRateLimited(OTPPolicyError):
     def __init__(self, retry_after):
         super().__init__("OTP issuance is temporarily unavailable.")
         self.retry_after = max(1, int(retry_after))
+
+
+class PasswordResetUnavailable(OTPPolicyError):
+    pass
 
 
 class VerificationStatus(Enum):
@@ -245,17 +254,31 @@ def _complete_otp_delivery(phone_number, otp_id, delivery_status):
             otp.save(update_fields=("delivery_status", "invalidated_at"))
             return False
 
-        if otp.invalidated_at is not None:
-            otp.delivery_status = PhoneOTP.DeliveryStatus.SENT
-            otp.sent_at = now
+        active_sent_otps = PhoneOTP.objects.select_for_update().filter(
+            user=user,
+            phone_number=phone_number,
+            purpose=PhoneOTP.Purpose.REGISTER,
+            delivery_status=PhoneOTP.DeliveryStatus.SENT,
+            invalidated_at__isnull=True,
+        ).exclude(pk=otp.pk)
+        newer_sent = active_sent_otps.filter(
+            models.Q(created_at__gt=otp.created_at)
+            | models.Q(created_at=otp.created_at, pk__gt=otp.pk)
+        ).exists()
+        delivered_after_candidate = active_sent_otps.filter(
+            sent_at__gte=otp.created_at
+        ).exists()
+        if otp.invalidated_at is not None or newer_sent or delivered_after_candidate:
+            otp.delivery_status = PhoneOTP.DeliveryStatus.FAILED
             otp.invalidated_at = otp.invalidated_at or now
-            otp.save(update_fields=("delivery_status", "sent_at", "invalidated_at"))
+            otp.save(update_fields=("delivery_status", "invalidated_at"))
             return False
 
         PhoneOTP.objects.select_for_update().filter(
             user=user,
             phone_number=phone_number,
             purpose=PhoneOTP.Purpose.REGISTER,
+            delivery_status=PhoneOTP.DeliveryStatus.SENT,
             is_used=False,
             invalidated_at__isnull=True,
         ).exclude(pk=otp.pk).update(invalidated_at=now)
@@ -303,6 +326,182 @@ def issue_registration_otp(phone_number, registration_data):
 
 def resend_registration_otp(phone_number):
     return _issue_otp(phone_number)
+
+
+def _prepare_password_reset_otp(phone_number):
+    with transaction.atomic():
+        user = (
+            User.objects.select_for_update()
+            .filter(
+                phone_number=phone_number,
+                is_active=True,
+                is_phone_verified=True,
+            )
+            .first()
+        )
+        if user is None:
+            return None
+        now = timezone.now()
+        recent = PhoneOTP.objects.filter(
+            phone_number=phone_number,
+            purpose=PhoneOTP.Purpose.PASSWORD_RESET,
+            created_at__gte=now - timedelta(seconds=settings.OTP_SEND_WINDOW_SECONDS),
+        )
+        if recent.count() >= settings.OTP_MAX_SENDS_PER_WINDOW:
+            oldest = recent.order_by("created_at").first()
+            retry_at = oldest.created_at + timedelta(
+                seconds=settings.OTP_SEND_WINDOW_SECONDS
+            )
+            raise OTPRateLimited(_seconds_remaining(retry_at))
+        latest = recent.order_by("-created_at", "-pk").first()
+        if latest:
+            retry_at = latest.created_at + timedelta(
+                seconds=settings.OTP_RESEND_COOLDOWN_SECONDS
+            )
+            if retry_at > now:
+                raise OTPRateLimited(_seconds_remaining(retry_at))
+        code = generate_otp_code()
+        otp = PhoneOTP.objects.create(
+            user=user,
+            phone_number=phone_number,
+            purpose=PhoneOTP.Purpose.PASSWORD_RESET,
+            code_hash=make_password(code),
+            expires_at=now + timedelta(seconds=settings.OTP_EXPIRY_SECONDS),
+        )
+        return otp.pk, code
+
+
+def _complete_password_reset_delivery(phone_number, otp_id, delivery_status):
+    with transaction.atomic():
+        user = (
+            User.objects.select_for_update().filter(phone_number=phone_number).first()
+        )
+        if user is None or not user.is_active or not user.is_phone_verified:
+            return False
+        otp = (
+            PhoneOTP.objects.select_for_update()
+            .filter(
+                pk=otp_id,
+                user=user,
+                phone_number=phone_number,
+                purpose=PhoneOTP.Purpose.PASSWORD_RESET,
+            )
+            .first()
+        )
+        if otp is None or otp.delivery_status != PhoneOTP.DeliveryStatus.PENDING:
+            return False
+        now = timezone.now()
+        if delivery_status != PhoneOTP.DeliveryStatus.SENT:
+            otp.delivery_status = delivery_status
+            otp.invalidated_at = now
+            otp.save(update_fields=("delivery_status", "invalidated_at"))
+            return False
+        newer_sent = PhoneOTP.objects.select_for_update().filter(
+            user=user,
+            phone_number=phone_number,
+            purpose=PhoneOTP.Purpose.PASSWORD_RESET,
+            delivery_status=PhoneOTP.DeliveryStatus.SENT,
+            invalidated_at__isnull=True,
+        ).filter(
+            models.Q(created_at__gt=otp.created_at)
+            | models.Q(created_at=otp.created_at, pk__gt=otp.pk)
+        ).exists()
+        if otp.invalidated_at is not None or newer_sent:
+            otp.delivery_status = PhoneOTP.DeliveryStatus.FAILED
+            otp.invalidated_at = otp.invalidated_at or now
+            otp.save(update_fields=("delivery_status", "invalidated_at"))
+            return False
+        PhoneOTP.objects.select_for_update().filter(
+            user=user,
+            phone_number=phone_number,
+            purpose=PhoneOTP.Purpose.PASSWORD_RESET,
+            delivery_status=PhoneOTP.DeliveryStatus.SENT,
+            is_used=False,
+            invalidated_at__isnull=True,
+        ).exclude(pk=otp.pk).update(invalidated_at=now)
+        otp.delivery_status = PhoneOTP.DeliveryStatus.SENT
+        otp.sent_at = now
+        otp.expires_at = now + timedelta(seconds=settings.OTP_EXPIRY_SECONDS)
+        otp.save(update_fields=("delivery_status", "sent_at", "expires_at"))
+        return True
+
+
+def issue_password_reset_otp(phone_number):
+    prepared = _prepare_password_reset_otp(phone_number)
+    if prepared is None:
+        return None
+    otp_id, code = prepared
+    try:
+        send_sms_otp(phone_number, code)
+    except SMSDeliveryError:
+        _complete_password_reset_delivery(
+            phone_number, otp_id, PhoneOTP.DeliveryStatus.UNCERTAIN
+        )
+        raise OTPDeliveryUnavailable("OTP delivery could not be confirmed.")
+    except ImproperlyConfigured as exc:
+        _complete_password_reset_delivery(
+            phone_number, otp_id, PhoneOTP.DeliveryStatus.FAILED
+        )
+        raise OTPDeliveryUnavailable("OTP delivery is unavailable.") from exc
+    finally:
+        code = None
+    if not _complete_password_reset_delivery(
+        phone_number, otp_id, PhoneOTP.DeliveryStatus.SENT
+    ):
+        raise PasswordResetUnavailable("Password reset is no longer available.")
+    return settings.OTP_RESEND_COOLDOWN_SECONDS
+
+
+def reset_password_with_otp(phone_number, code, new_password):
+    with transaction.atomic():
+        user = (
+            User.objects.select_for_update()
+            .filter(phone_number=phone_number, is_active=True, is_phone_verified=True)
+            .first()
+        )
+        if user is None:
+            return VerificationResult(VerificationStatus.INVALID)
+        otp = (
+            PhoneOTP.objects.select_for_update()
+            .filter(
+                user=user,
+                phone_number=phone_number,
+                purpose=PhoneOTP.Purpose.PASSWORD_RESET,
+                delivery_status=PhoneOTP.DeliveryStatus.SENT,
+                is_used=False,
+                invalidated_at__isnull=True,
+                locked_at__isnull=True,
+            )
+            .order_by("-sent_at", "-pk")
+            .first()
+        )
+        if otp is None:
+            return VerificationResult(VerificationStatus.INVALID)
+        now = timezone.now()
+        if now >= otp.expires_at:
+            otp.invalidated_at = now
+            otp.save(update_fields=("invalidated_at",))
+            return VerificationResult(VerificationStatus.INVALID)
+        if not check_password(code, otp.code_hash):
+            otp.failed_attempts = min(
+                otp.failed_attempts + 1, settings.OTP_MAX_ATTEMPTS
+            )
+            fields = ["failed_attempts"]
+            if otp.failed_attempts >= settings.OTP_MAX_ATTEMPTS:
+                otp.locked_at = now
+                otp.invalidated_at = now
+                fields.extend(("locked_at", "invalidated_at"))
+            otp.save(update_fields=fields)
+            return VerificationResult(VerificationStatus.INVALID)
+        password_validation.validate_password(new_password, user=user)
+        user.set_password(new_password)
+        user.save(update_fields=("password",))
+        otp.is_used = True
+        otp.verified_at = now
+        otp.save(update_fields=("is_used", "verified_at"))
+        for token in OutstandingToken.objects.filter(user=user).iterator():
+            BlacklistedToken.objects.get_or_create(token=token)
+        return VerificationResult(VerificationStatus.VERIFIED, user=user)
 
 
 def verify_registration_otp(phone_number, code):
@@ -377,6 +576,48 @@ def _login_identifier_hash(phone_number):
         phone_number.encode(),
         sha256,
     ).hexdigest()
+
+
+def request_client_ip(request):
+    # REMOTE_ADDR is the socket peer. X-Forwarded-For is untrusted unless a
+    # trusted-proxy policy is explicitly introduced for this deployment.
+    return request.META.get("REMOTE_ADDR", "unknown")[:255]
+
+
+def consume_public_otp_ip_throttle(request):
+    identifier_hash = hmac_new(
+        settings.SECRET_KEY.encode(),
+        f"public-otp-ip:{request_client_ip(request)}".encode(),
+        sha256,
+    ).hexdigest()
+    LoginThrottle.objects.get_or_create(
+        identifier_hash=identifier_hash,
+        defaults={"window_started_at": timezone.now()},
+    )
+    with transaction.atomic():
+        throttle = LoginThrottle.objects.select_for_update().get(
+            identifier_hash=identifier_hash
+        )
+        now = timezone.now()
+        window = timedelta(seconds=settings.OTP_IP_WINDOW_SECONDS)
+        if throttle.blocked_until and throttle.blocked_until > now:
+            return _seconds_remaining(throttle.blocked_until)
+        if now >= throttle.window_started_at + window:
+            throttle.failed_attempts = 0
+            throttle.window_started_at = now
+            throttle.blocked_until = None
+        throttle.failed_attempts += 1
+        if throttle.failed_attempts >= settings.OTP_IP_MAX_ATTEMPTS:
+            throttle.blocked_until = throttle.window_started_at + window
+        throttle.save(
+            update_fields=(
+                "failed_attempts",
+                "window_started_at",
+                "blocked_until",
+                "updated_at",
+            )
+        )
+    return None
 
 
 @dataclass(frozen=True)
