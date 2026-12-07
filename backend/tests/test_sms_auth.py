@@ -174,7 +174,7 @@ def test_local_mock_registration_never_exposes_otp_in_public_response(client, ca
     body = response.json()
     assert OTP_CODE not in str(body)
     assert not {"code", "otp", "access", "refresh"} & set(body)
-    assert OTP_CODE in caplog.text
+    assert OTP_CODE not in caplog.text
     assert PHONE not in caplog.text
     post.assert_not_called()
 
@@ -256,7 +256,7 @@ def test_local_mock_password_reset_keeps_generic_response_without_otp(client, ca
     body = request.json()
     assert "654321" not in str(body)
     assert not {"code", "otp", "access", "refresh"} & set(body)
-    assert "654321" in caplog.text
+    assert "654321" not in caplog.text
     assert PHONE not in caplog.text
     post.assert_not_called()
 

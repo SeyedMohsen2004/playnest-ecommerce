@@ -116,7 +116,7 @@ def send_sms_otp(phone_number, code):
                 "and SMS_MOCK_ALLOWED=True."
             )
 
-        logger.warning("LOCAL DEVELOPMENT SMS OTP: %s", code)
+        # Keep verification codes out of logs, including in local development.
         return None
 
     if provider == "console":
