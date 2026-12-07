@@ -118,7 +118,8 @@ client branding, product data, customer data, or commercial operations.
 - Persian-first, responsive RTL storefront built with the Next.js App Router.
 - Product catalog with categories, brands, images, search, filtering, sorting,
   homepage merchandising, wishlist, ratings, and reviews.
-- Direct phone-number registration with Django password validation,
+- SMS-verified phone-number registration and password recovery with Django
+  password validation,
   database-backed login controls, runtime-only access tokens, and HttpOnly
   refresh sessions.
 - Authenticated cart, coupon preview, shipping-rate calculation, checkout, and
@@ -127,8 +128,8 @@ client branding, product data, customer data, or commercial operations.
   shipped, delivered, and cancelled states.
 - Real ZarinPal request, browser callback, server-side verification, and
   storefront redirect flow; sandbox mode is available for development.
-- Dormant compatibility endpoints retain the hardened, hashed OTP lifecycle and
-  configurable SMS adapters without making SMS part of storefront registration.
+- Hashed OTP registration/password recovery with configurable SMS adapters;
+  `SMS_PROVIDER=disabled` remains the safe default.
 - Administrative workflows for users, products, orders, payments, shipping,
   coupons, homepage slots, reviews, and inventory.
 - Local development seed data and a guarded Excel/image product-import command.
@@ -203,6 +204,20 @@ docker compose up --build -d
 docker compose exec api python manage.py migrate
 docker compose exec api python manage.py check
 ```
+
+For manual SMS OTP UI testing without sending a real SMS, set these values in
+`.env` and recreate the API container:
+
+```bash
+SMS_PROVIDER=local-mock
+SMS_MOCK_ALLOWED=True
+```
+
+Then read the locally mocked code from `docker compose logs -f api`. The code is
+printed only to the API container log; it is never returned by an API response
+or written to frontend code. `local-mock` requires `DJANGO_DEBUG=True`, is
+rejected by Production-like settings, and must never be enabled in Staging or
+Production.
 
 Local endpoints:
 

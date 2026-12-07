@@ -154,6 +154,21 @@ export type ResendRegistrationPayload = {
   phone_number: string;
 };
 
+export type PasswordResetRequestPayload = {
+  phone_number: string;
+};
+
+export type PasswordResetConfirmPayload = {
+  phone_number: string;
+  code: string;
+  new_password: string;
+  password_confirm: string;
+};
+
+export type MessageResponse = {
+  message: string;
+};
+
 export type CartItem = {
   id: number;
   product: Product;

@@ -5,7 +5,7 @@ from django.db import models
 from django.utils import timezone
 
 iranian_mobile_validator = RegexValidator(
-    regex=r"^09\d{9}$",
+    regex=r"^09[0-9]{9}$",
     message="Enter a valid Iranian mobile number starting with 09.",
 )
 
@@ -73,6 +73,7 @@ class User(AbstractBaseUser, PermissionsMixin):
 class PhoneOTP(models.Model):
     class Purpose(models.TextChoices):
         REGISTER = "register", "Register"
+        PASSWORD_RESET = "password_reset", "Password reset"
 
     class DeliveryStatus(models.TextChoices):
         PENDING = "pending", "Pending"

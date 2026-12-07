@@ -68,9 +68,9 @@ jobs:
 
       - name: Verify generated Python locks
         run: |
-          python -m piptools compile --generate-hashes --allow-unsafe --no-build-isolation --resolver=backtracking --strip-extras --output-file=requirements-build.txt requirements-build.in
-          python -m piptools compile --generate-hashes --no-build-isolation --resolver=backtracking --strip-extras --output-file=requirements.txt requirements-dev.in
-          python -m piptools compile --generate-hashes --no-build-isolation --resolver=backtracking --strip-extras --output-file=requirements.prod.txt requirements-prod.in
+          python -m piptools compile --generate-hashes --allow-unsafe --no-build-isolation --resolver=backtracking --strip-extras --no-header --output-file=requirements-build.txt requirements-build.in
+          python -m piptools compile --generate-hashes --no-build-isolation --resolver=backtracking --strip-extras --no-header --output-file=requirements.txt requirements-dev.in
+          python -m piptools compile --generate-hashes --no-build-isolation --resolver=backtracking --strip-extras --no-header --output-file=requirements.prod.txt requirements-prod.in
           git diff --exit-code -- requirements-build.txt requirements.txt requirements.prod.txt
 
       - name: Check Python environment consistency
@@ -130,6 +130,12 @@ jobs:
       - name: Run lint checks
         run: npm run lint
 
+      - name: Test SMS OTP frontend contracts
+        run: node --experimental-strip-types --test auth-otp-flow.test.mjs auth-submit-guard.test.mjs lib/api/errors.test.mjs lib/auth/otp.test.mjs
+
+      - name: Test checkout security contracts
+        run: node --test app/checkout/checkout-security.test.mjs
+
       - name: Test production runtime contracts
         run: node --test production-runtime.test.mjs postal-tracking.test.mjs
 
@@ -160,6 +166,7 @@ jobs:
       POSTGRES_USER: playnest_ci
       POSTGRES_PASSWORD: ci-only-database-password
       SMS_PROVIDER: disabled
+      SMS_MOCK_ALLOWED: "False"
       ZARINPAL_MERCHANT_ID: ci-only-zarinpal-merchant
       ZARINPAL_SANDBOX: "True"
       ZARINPAL_CALLBACK_URL: https://api.example.invalid/api/v1/payments/zarinpal/callback/
@@ -193,20 +200,20 @@ jobs:
 
           api = config["services"]["api"]
           mounts = {mount["target"]: mount for mount in api["volumes"]}
-          assert mounts["/app/staticfiles"] == {
-              "type": "bind",
-              "source": "/tmp/playnest-staticfiles",
-              "target": "/app/staticfiles",
-              "bind": {},
-          }
-          assert mounts["/app/media"] == {
-              "type": "bind",
-              "source": "/tmp/playnest-media",
-              "target": "/app/media",
-              "bind": {},
-          }
+          assert mounts["/app/staticfiles"]["type"] == "bind"
+          assert mounts["/app/staticfiles"]["source"] == "/tmp/playnest-staticfiles"
+          assert mounts["/app/staticfiles"]["target"] == "/app/staticfiles"
+          assert mounts["/app/media"]["type"] == "bind"
+          assert mounts["/app/media"]["source"] == "/tmp/playnest-media"
+          assert mounts["/app/media"]["target"] == "/app/media"
           assert api["ports"][0]["host_ip"] == "127.0.0.1"
           assert api["environment"]["SMS_PROVIDER"] == "disabled"
+          assert api["environment"]["SMS_PROVIDER"] != "local-mock"
+          assert api["environment"]["SMS_MOCK_ALLOWED"] == "False"
+          assert (
+              api["environment"].get("DJANGO_TRUST_X_FORWARDED_FOR", "False")
+              == "False"
+          )
           assert api["environment"]["KAVENEGAR_API_KEY"] == ""
 
           frontend = config["services"]["frontend"]

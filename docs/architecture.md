@@ -32,7 +32,7 @@ deployment.
 
 | Application | Responsibility |
 | --- | --- |
-| `accounts` | Custom phone-number users, direct registration, login controls, JWT browser sessions, logout revocation, profile API, and dormant OTP compatibility endpoints. |
+| `accounts` | Custom phone-number users, SMS OTP registration/password recovery, login controls, JWT browser sessions, logout revocation, and profile API. |
 | `products` | Catalog, categories, brands, product images, homepage placement, filtering, wishlist, and reviews. |
 | `orders` | Cart, checkout, order snapshots, coupons, shipping settings, ownership rules, and fulfilment state. |
 | `payments` | ZarinPal requests, callback validation, server-side verification, safe public serialization, and payment finalization. |
@@ -54,15 +54,12 @@ as a trusted source for money or permission decisions.
 ## Authentication
 
 Users register with an Iranian mobile number, profile, and password. Registration
-atomically creates an active, authentication-eligible account, returns a
-short-lived access token, and places the non-rotating refresh token in an
-HttpOnly cookie. No SMS delivery is used by the storefront registration flow.
-Login follows the same browser-session response contract. Reloads restore access
-through the cookie refresh endpoint; logout blacklists the refresh session.
-
-The retained OTP issuance, resend, and verification compatibility services
-serialize through the pending user row, but normal registration does not call
-them. Login failure controls are PostgreSQL-backed. Cookie-backed authentication
+creates a pending inactive account and sends an SMS OTP; only successful
+verification activates the account and returns a short-lived access token with
+the non-rotating refresh token in an HttpOnly cookie. Password recovery uses a
+separate OTP purpose and revokes existing refresh sessions after a successful
+reset. Login follows the same browser-session response contract. Login failure
+controls are PostgreSQL-backed. Cookie-backed authentication
 mutations explicitly enforce CSRF. Detailed invariants and configuration are in
 [Authentication and Browser Sessions](authentication.md).
 

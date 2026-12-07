@@ -7,6 +7,7 @@ from tests import test_order_migrations as migration_helpers
 database_connection = migration_helpers.database_connection
 disposable_postgres_database = migration_helpers.disposable_postgres_database
 run_manage = migration_helpers.run_manage
+LATEST_ACCOUNTS_MIGRATION = "0004_alter_phoneotp_phone_number_alter_user_phone_number"
 
 
 def applied_account_migrations(database_name, config):
@@ -67,9 +68,9 @@ def test_auth_hardening_migration_preserves_users_and_invalidates_plaintext_otp(
         "--verbosity=0",
     )
 
-    assert applied_account_migrations(database_name, config)[-1] == (
-        "0002_auth_session_hardening"
-    )
+    applied_migrations = applied_account_migrations(database_name, config)
+    assert "0002_auth_session_hardening" in applied_migrations
+    assert applied_migrations[-1] == LATEST_ACCOUNTS_MIGRATION
     with database_connection(database_name, config) as connection:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -115,7 +116,7 @@ def test_fresh_auth_migration_graph_applies_from_zero(disposable_postgres_databa
 
     assert check.returncode == 0
     assert applied_account_migrations(database_name, config)[-1] == (
-        "0002_auth_session_hardening"
+        LATEST_ACCOUNTS_MIGRATION
     )
 
 

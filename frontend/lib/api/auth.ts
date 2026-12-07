@@ -2,7 +2,10 @@ import { apiClient, refreshSession } from "@/lib/api/client";
 import type {
   AuthResponse,
   LoginPayload,
+  MessageResponse,
   PendingRegistrationResponse,
+  PasswordResetConfirmPayload,
+  PasswordResetRequestPayload,
   RegisterPayload,
   ResendRegistrationPayload,
   User,
@@ -16,7 +19,7 @@ const cookieMutationOptions = {
 };
 
 export function registerUser(payload: RegisterPayload) {
-  return apiClient.post<AuthResponse>(
+  return apiClient.post<PendingRegistrationResponse>(
     "/accounts/register/",
     payload,
     cookieMutationOptions,
@@ -34,6 +37,22 @@ export function verifyRegistration(payload: VerifyRegistrationPayload) {
 export function resendRegistration(payload: ResendRegistrationPayload) {
   return apiClient.post<PendingRegistrationResponse>(
     "/accounts/register/resend/",
+    payload,
+    cookieMutationOptions,
+  );
+}
+
+export function requestPasswordReset(payload: PasswordResetRequestPayload) {
+  return apiClient.post<PendingRegistrationResponse>(
+    "/accounts/password-reset/",
+    payload,
+    cookieMutationOptions,
+  );
+}
+
+export function confirmPasswordReset(payload: PasswordResetConfirmPayload) {
+  return apiClient.post<MessageResponse>(
+    "/accounts/password-reset/confirm/",
     payload,
     cookieMutationOptions,
   );

@@ -1,19 +1,17 @@
 # Authentication and Browser Sessions
 
-PlayNest uses direct phone-number registration and short-lived JWT access
+PlayNest uses phone-number registration with SMS OTP verification and short-lived JWT access
 tokens. The browser never receives a refresh token in JSON: refresh sessions
 live only in an HttpOnly cookie, while access tokens exist only in JavaScript
 runtime memory.
 
 ## Security invariants
 
-- Registration atomically creates a new active, phone-verified account after
-  profile, phone, and Django password validation. It never updates an existing
-  account and does not invoke SMS or OTP delivery.
-- Registration and login issue the same hardened browser session: `{access,
-  user}` in JSON and a tracked refresh token only in an HttpOnly cookie.
-- The retained OTP compatibility endpoints operate only on eligible historical
-  pending registrations and are not used by the storefront registration flow.
+- Registration validates the profile and password, creates or reuses an inactive
+  pending account, and sends a hashed OTP. It never issues tokens before
+  verification and never updates an existing verified account.
+- Registration verification and login issue the same hardened browser session:
+  `{access, user}` in JSON and a tracked refresh token only in an HttpOnly cookie.
 - OTP plaintext exists only transiently while calling the delivery adapter. The
   database stores a Django password hash; responses, admin, and logs omit both
   codes and hashes.
@@ -29,36 +27,72 @@ runtime memory.
 - Only active, phone-verified users can receive access or refresh-derived
   access tokens. The legacy direct token endpoint returns HTTP 410.
 - Passwords, OTPs, JWTs, provider keys, and complete authentication payloads
-  must not be logged.
+  must not be logged. The sole exception is the explicit `local-mock` adapter,
+  which logs only the OTP code in local development; it is forbidden in
+  Staging and Production.
 
-## Storefront registration
+## Storefront registration and password recovery
 
 `POST /api/v1/accounts/register/` validates the profile and Django password
-rules, stores the password through Django's password hasher, and atomically
-creates an active, phone-verified user. It returns HTTP 201 with `{access, user}`
-and sets the tracked refresh token only as an HttpOnly cookie. The storefront
-does not call an SMS adapter, create a `PhoneOTP`, show a verification page, or
-offer a resend action. A duplicate phone number returns a validation error and
-cannot change the existing user's profile or password.
+rules, stores only a password hash in the pending OTP snapshot, and returns
+HTTP 202 without tokens. `POST /api/v1/accounts/register/verify/` activates the
+account only after the latest delivered OTP is consumed, then returns
+`{access, user}` and sets the tracked refresh token only as an HttpOnly cookie.
+`POST /api/v1/accounts/register/resend/` applies the same database-backed
+cooldown and rolling send limits. A duplicate verified phone number is rejected
+without changing the existing account.
 
-## Dormant OTP compatibility
+`POST /api/v1/accounts/password-reset/` always returns the same HTTP 202 response
+for valid phone input. Only active, phone-verified users receive a reset OTP.
+`POST /api/v1/accounts/password-reset/confirm/` validates and atomically applies
+the new password, consumes the OTP once, and blacklists existing refresh
+sessions; it never creates a session automatically. Public OTP issuance uses a
+PostgreSQL-backed IP throttle that derives identity only from `REMOTE_ADDR`.
+`X-Forwarded-For` is ignored, so spoofing it cannot bypass the throttle. Behind
+the current Next.js/Docker (and production Nginx) topology, `REMOTE_ADDR` may
+be the proxy or container peer shared by many users; this can cause shared-bucket
+throttling but preserves spoofing protection. This repository does not contain
+the Nginx configuration, so header sanitization is not assumed. Do not enable
+forwarded-IP trust until an operator has verified that Nginx overwrites client
+headers and a narrow, explicit trusted-proxy allowlist has been implemented and
+reviewed. No production per-client IP fidelity is assumed here.
 
-`POST /api/v1/accounts/register/verify/` and
-`POST /api/v1/accounts/register/resend/` remain available to avoid an
-unnecessary compatibility or migration change. Normal storefront registration
-does not create the pending state these endpoints require.
+## Provider configuration
 
-When explicitly used for an eligible historical pending registration, the OTP
-service stores only a code hash and calls the SMS adapter outside the database
-transaction. A successfully delivered candidate supersedes the prior eligible
-OTP under the pending user's row lock.
+The existing registration verification/resend endpoints remain available. The
+OTP service stores only a code hash and calls the SMS adapter outside the
+database transaction. A successfully delivered candidate supersedes the prior
+eligible OTP under the pending user's row lock.
 
-Provider failure or an uncertain provider response leaves the new OTP unusable
-and returns HTTP 503. The console adapter never prints or delivers the code and
-therefore always produces an unusable candidate and HTTP 503, even when it is
-explicitly enabled for local failure-path testing. Production-like configuration
-rejects both `SMS_PROVIDER=console` and `SMS_CONSOLE_ALLOWED=True` at startup and
-must use an approved delivery provider.
+Provider failure or an uncertain provider response leaves the new OTP unusable.
+Registration and resend requests return HTTP 503; password-recovery requests
+keep the generic HTTP 202 response to avoid account enumeration. Kavenegar
+requests use a bounded `SMS_PROVIDER_TIMEOUT_SECONDS` timeout (a numeric, finite
+value greater than zero; default 5 seconds). Invalid timeout values fail
+startup. Timeouts, transport errors, HTTP status failures, non-200 API statuses,
+invalid JSON, and malformed envelopes are normalized to delivery failures and
+never leave a verifiable OTP. A provider `return.status` of 200 is the delivery
+confirmation; `entries` is passed through but is not required. The console
+adapter never prints or delivers the code and therefore always produces an
+unusable candidate; registration and resend return HTTP 503, while password
+recovery keeps the generic HTTP 202 response. The console adapter is a
+failure-path adapter; it is not interchangeable with a working mock provider.
+Production-like configuration rejects both `SMS_PROVIDER=console` and
+`SMS_CONSOLE_ALLOWED=True` at startup and must use an approved delivery provider.
+
+The `local-mock` adapter is a strictly local-development aid. It requires both
+`DJANGO_DEBUG=True` and `SMS_MOCK_ALLOWED=True` and raises
+`ImproperlyConfigured` if either guard is absent. It writes only the six-digit
+code to the API container log (`accounts.services`), makes no network request,
+does not read Kavenegar credentials, and never sends a real SMS. It deliberately
+does not log the phone number. Enable it locally with `SMS_PROVIDER=local-mock`
+and `SMS_MOCK_ALLOWED=True` in `.env`, then inspect codes with
+`docker compose logs -f api`. Treat those logs as sensitive local-only data.
+OTP values are never returned in HTTP responses, serializers, public endpoints,
+or frontend code. Never enable `local-mock` in Staging or Production;
+production-like settings reject both `SMS_PROVIDER=local-mock` and
+`SMS_MOCK_ALLOWED=True` at startup, and Production Compose pins the flag to
+`False`.
 
 `POST /api/v1/accounts/register/resend/` requires the phone number only. Both
 cooldown and rolling send limits include persisted issuance attempts, so
@@ -79,11 +113,19 @@ block duration have elapsed.
 
 ## Cookie refresh, logout, and CSRF
 
-Registration, login, and successful compatibility OTP verification return
+Successful OTP verification and login return
 `{access, user}` and set one non-rotating refresh token cookie. Non-rotation
-avoids stale cross-tab responses overwriting newer cookies. Logout blacklists
-that refresh token through SimpleJWT and clears the cookie; access tokens remain
-valid only for their short configured lifetime.
+avoids stale cross-tab responses overwriting newer cookies. JWTs are signed with
+`JWT_SIGNING_KEY` when that private value is supplied, otherwise with
+`DJANGO_SECRET_KEY`; `SIMPLE_JWT.SIGNING_KEY` is set explicitly. Logout
+blacklists that refresh token through SimpleJWT and clears the cookie; access
+tokens remain valid only for their short configured lifetime. In production the
+effective signing key (dedicated value or `DJANGO_SECRET_KEY` fallback) must be
+high entropy, at least 32 UTF-8 bytes, and not a placeholder; the application
+never generates a random key at startup. Changing that key invalidates every
+previously issued access and refresh JWT immediately. Rotation therefore must be
+intentional: deploy the new key, expect users to re-authenticate, and coordinate
+any overlap out of band because multi-key verification is not implemented.
 
 The cookie is HttpOnly, uses an explicit Path and a same-site `Lax` or `Strict`
 policy, has a refresh-lifetime Max-Age, and is Secure whenever
@@ -108,6 +150,10 @@ first calls `GET /api/v1/accounts/csrf/`, then sends the returned token in
 `credentials: include`. Bearer-authenticated commerce requests remain
 independent of CSRF. Credentialed CORS is enabled only for the existing explicit
 `CORS_ALLOWED_ORIGINS`; wildcard origins are not used.
+
+Password reset blacklists all outstanding refresh sessions for the user. Access
+tokens are stateless and remain valid until their configured short expiry; this
+flow does not claim immediate access-token revocation.
 
 ## Operational compatibility
 

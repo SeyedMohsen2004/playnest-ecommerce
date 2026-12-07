@@ -1,12 +1,11 @@
 import re
 
 from django.contrib.auth import password_validation
-from django.db import IntegrityError, transaction
 from rest_framework import serializers
 
 from accounts.models import User
 
-IRANIAN_MOBILE_PATTERN = re.compile(r"^09\d{9}$")
+IRANIAN_MOBILE_PATTERN = re.compile(r"^09[0-9]{9}$")
 
 
 def validate_phone_number(value):
@@ -94,38 +93,17 @@ class RegisterSerializer(serializers.Serializer):
         password_validation.validate_password(attrs["password"])
         return attrs
 
-    def create(self, validated_data):
-        data = dict(validated_data)
+    def registration_data(self):
+        data = dict(self.validated_data)
         data.pop("password_confirm")
-        phone_number = data.pop("phone_number")
-        password = data.pop("password")
-
-        try:
-            with transaction.atomic():
-                if User.objects.filter(phone_number=phone_number).exists():
-                    raise serializers.ValidationError(
-                        {"phone_number": ["An account already uses this phone number."]}
-                    )
-                return User.objects.create_user(
-                    phone_number=phone_number,
-                    password=password,
-                    is_active=True,
-                    is_phone_verified=True,
-                    **data,
-                )
-        except IntegrityError as exc:
-            if User.objects.filter(phone_number=phone_number).exists():
-                raise serializers.ValidationError(
-                    {"phone_number": ["An account already uses this phone number."]}
-                ) from exc
-            raise
+        return data
 
 
 class VerifyRegistrationSerializer(serializers.Serializer):
     phone_number = serializers.CharField(
         max_length=11, validators=[validate_phone_number]
     )
-    code = serializers.RegexField(r"^\d{6}$", write_only=True)
+    code = serializers.RegexField(r"^[0-9]{6}$", write_only=True)
 
 
 class ResendRegistrationSerializer(serializers.Serializer):
@@ -139,3 +117,25 @@ class LoginSerializer(serializers.Serializer):
         max_length=11, validators=[validate_phone_number]
     )
     password = serializers.CharField(write_only=True)
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    phone_number = serializers.CharField(
+        max_length=11, validators=[validate_phone_number]
+    )
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    phone_number = serializers.CharField(
+        max_length=11, validators=[validate_phone_number]
+    )
+    code = serializers.RegexField(r"^[0-9]{6}$", write_only=True)
+    new_password = serializers.CharField(write_only=True)
+    password_confirm = serializers.CharField(write_only=True)
+
+    def validate(self, attrs):
+        if attrs["new_password"] != attrs["password_confirm"]:
+            raise serializers.ValidationError(
+                {"password_confirm": "Passwords do not match."}
+            )
+        return attrs

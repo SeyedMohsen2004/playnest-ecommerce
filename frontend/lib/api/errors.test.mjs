@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   getCartErrorMessage,
   getFriendlyApiError,
+  getRetryAfterSeconds,
 } from "./errors.ts";
 
 function apiError(status, data, message = "Internal API client detail") {
@@ -117,4 +118,53 @@ test("normalizes authorization and commerce validation safely", () => {
     ),
     "موجودی این کالا فقط ۲ عدد است. لطفاً تعداد کمتری انتخاب کنید.",
   );
+});
+
+test("localizes OTP failures without exposing backend wording", () => {
+  assert.equal(
+    getFriendlyApiError(
+      apiError(400, { code: ["Invalid or expired verification code."] }),
+    ),
+    "کد تأیید نامعتبر یا منقضی شده است. لطفاً کد جدیدی درخواست کنید.",
+  );
+  assert.equal(
+    getFriendlyApiError(
+      apiError(429, {
+        detail: "Please wait before requesting another code.",
+        retry_after: 30,
+      }),
+    ),
+    "تعداد درخواست کد بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.",
+  );
+  assert.equal(
+    getFriendlyApiError(
+      apiError(503, { detail: "OTP delivery could not be confirmed." }),
+    ),
+    "ارسال پیامک در حال حاضر در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+  );
+  assert.equal(
+    getFriendlyApiError(
+      apiError(400, {
+        phone_number: ["Registration cannot update this account."],
+      }),
+    ),
+    "این شماره موبایل قبلاً ثبت شده است. لطفاً وارد حساب خود شوید.",
+  );
+});
+
+test("reads backend retry_after without inventing a cooldown", () => {
+  assert.equal(
+    getRetryAfterSeconds(
+      apiError(429, {
+        detail: "Please wait before requesting another code.",
+        retry_after: 30,
+      }),
+    ),
+    30,
+  );
+  assert.equal(
+    getRetryAfterSeconds(apiError(429, { detail: "Please try again later." })),
+    0,
+  );
+  assert.equal(getRetryAfterSeconds(new TypeError("Failed to fetch")), 0);
 });
