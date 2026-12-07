@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from accounts.models import User
 
-IRANIAN_MOBILE_PATTERN = re.compile(r"^09\d{9}$")
+IRANIAN_MOBILE_PATTERN = re.compile(r"^09[0-9]{9}$")
 
 
 def validate_phone_number(value):
@@ -103,7 +103,7 @@ class VerifyRegistrationSerializer(serializers.Serializer):
     phone_number = serializers.CharField(
         max_length=11, validators=[validate_phone_number]
     )
-    code = serializers.RegexField(r"^\d{6}$", write_only=True)
+    code = serializers.RegexField(r"^[0-9]{6}$", write_only=True)
 
 
 class ResendRegistrationSerializer(serializers.Serializer):
@@ -129,7 +129,7 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
     phone_number = serializers.CharField(
         max_length=11, validators=[validate_phone_number]
     )
-    code = serializers.RegexField(r"^\d{6}$", write_only=True)
+    code = serializers.RegexField(r"^[0-9]{6}$", write_only=True)
     new_password = serializers.CharField(write_only=True)
     password_confirm = serializers.CharField(write_only=True)
 

@@ -27,7 +27,9 @@ runtime memory.
 - Only active, phone-verified users can receive access or refresh-derived
   access tokens. The legacy direct token endpoint returns HTTP 410.
 - Passwords, OTPs, JWTs, provider keys, and complete authentication payloads
-  must not be logged.
+  must not be logged. The sole exception is the explicit `local-mock` adapter,
+  which logs only the OTP code in local development; it is forbidden in
+  Staging and Production.
 
 ## Storefront registration and password recovery
 
@@ -45,10 +47,15 @@ for valid phone input. Only active, phone-verified users receive a reset OTP.
 `POST /api/v1/accounts/password-reset/confirm/` validates and atomically applies
 the new password, consumes the OTP once, and blacklists existing refresh
 sessions; it never creates a session automatically. Public OTP issuance uses a
-PostgreSQL-backed IP throttle and never trusts arbitrary `X-Forwarded-For`.
-The default identity is `REMOTE_ADDR`; behind a proxy this may be the proxy or
-container address until a trusted, header-sanitizing proxy policy is explicitly
-configured. No production per-client IP fidelity is assumed here.
+PostgreSQL-backed IP throttle that derives identity only from `REMOTE_ADDR`.
+`X-Forwarded-For` is ignored, so spoofing it cannot bypass the throttle. Behind
+the current Next.js/Docker (and production Nginx) topology, `REMOTE_ADDR` may
+be the proxy or container peer shared by many users; this can cause shared-bucket
+throttling but preserves spoofing protection. This repository does not contain
+the Nginx configuration, so header sanitization is not assumed. Do not enable
+forwarded-IP trust until an operator has verified that Nginx overwrites client
+headers and a narrow, explicit trusted-proxy allowlist has been implemented and
+reviewed. No production per-client IP fidelity is assumed here.
 
 ## Provider configuration
 
@@ -57,12 +64,35 @@ OTP service stores only a code hash and calls the SMS adapter outside the
 database transaction. A successfully delivered candidate supersedes the prior
 eligible OTP under the pending user's row lock.
 
-Provider failure or an uncertain provider response leaves the new OTP unusable
-and returns HTTP 503. The console adapter never prints or delivers the code and
-therefore always produces an unusable candidate and HTTP 503, even when it is
-explicitly enabled for local failure-path testing. Production-like configuration
-rejects both `SMS_PROVIDER=console` and `SMS_CONSOLE_ALLOWED=True` at startup and
-must use an approved delivery provider.
+Provider failure or an uncertain provider response leaves the new OTP unusable.
+Registration and resend requests return HTTP 503; password-recovery requests
+keep the generic HTTP 202 response to avoid account enumeration. Kavenegar
+requests use a bounded `SMS_PROVIDER_TIMEOUT_SECONDS` timeout (a numeric, finite
+value greater than zero; default 5 seconds). Invalid timeout values fail
+startup. Timeouts, transport errors, HTTP status failures, non-200 API statuses,
+invalid JSON, and malformed envelopes are normalized to delivery failures and
+never leave a verifiable OTP. A provider `return.status` of 200 is the delivery
+confirmation; `entries` is passed through but is not required. The console
+adapter never prints or delivers the code and therefore always produces an
+unusable candidate; registration and resend return HTTP 503, while password
+recovery keeps the generic HTTP 202 response. The console adapter is a
+failure-path adapter; it is not interchangeable with a working mock provider.
+Production-like configuration rejects both `SMS_PROVIDER=console` and
+`SMS_CONSOLE_ALLOWED=True` at startup and must use an approved delivery provider.
+
+The `local-mock` adapter is a strictly local-development aid. It requires both
+`DJANGO_DEBUG=True` and `SMS_MOCK_ALLOWED=True` and raises
+`ImproperlyConfigured` if either guard is absent. It writes only the six-digit
+code to the API container log (`accounts.services`), makes no network request,
+does not read Kavenegar credentials, and never sends a real SMS. It deliberately
+does not log the phone number. Enable it locally with `SMS_PROVIDER=local-mock`
+and `SMS_MOCK_ALLOWED=True` in `.env`, then inspect codes with
+`docker compose logs -f api`. Treat those logs as sensitive local-only data.
+OTP values are never returned in HTTP responses, serializers, public endpoints,
+or frontend code. Never enable `local-mock` in Staging or Production;
+production-like settings reject both `SMS_PROVIDER=local-mock` and
+`SMS_MOCK_ALLOWED=True` at startup, and Production Compose pins the flag to
+`False`.
 
 `POST /api/v1/accounts/register/resend/` requires the phone number only. Both
 cooldown and rolling send limits include persisted issuance attempts, so
@@ -85,9 +115,17 @@ block duration have elapsed.
 
 Successful OTP verification and login return
 `{access, user}` and set one non-rotating refresh token cookie. Non-rotation
-avoids stale cross-tab responses overwriting newer cookies. Logout blacklists
-that refresh token through SimpleJWT and clears the cookie; access tokens remain
-valid only for their short configured lifetime.
+avoids stale cross-tab responses overwriting newer cookies. JWTs are signed with
+`JWT_SIGNING_KEY` when that private value is supplied, otherwise with
+`DJANGO_SECRET_KEY`; `SIMPLE_JWT.SIGNING_KEY` is set explicitly. Logout
+blacklists that refresh token through SimpleJWT and clears the cookie; access
+tokens remain valid only for their short configured lifetime. In production the
+effective signing key (dedicated value or `DJANGO_SECRET_KEY` fallback) must be
+high entropy, at least 32 UTF-8 bytes, and not a placeholder; the application
+never generates a random key at startup. Changing that key invalidates every
+previously issued access and refresh JWT immediately. Rotation therefore must be
+intentional: deploy the new key, expect users to re-authenticate, and coordinate
+any overlap out of band because multi-key verification is not implemented.
 
 The cookie is HttpOnly, uses an explicit Path and a same-site `Lax` or `Strict`
 policy, has a refresh-lifetime Max-Age, and is Secure whenever

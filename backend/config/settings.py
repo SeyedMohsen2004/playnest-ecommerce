@@ -1,4 +1,5 @@
 from datetime import timedelta
+import math
 from pathlib import Path
 import re
 
@@ -32,9 +33,31 @@ def positive_int_config(name, *, default):
     return value
 
 
+def positive_float_config(name, *, default):
+    try:
+        value = float(config(name, default=default))
+    except (TypeError, ValueError) as exc:
+        raise ImproperlyConfigured(f"{name} must be a positive finite number.") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ImproperlyConfigured(f"{name} must be a positive finite number.")
+    return value
+
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 DEVELOPMENT_SECRET_KEY = "unsafe-development-key-change-me"
+MIN_SECRET_KEY_BYTES = 32
+WEAK_SECRET_KEY_VALUES = frozenset(
+    {
+        DEVELOPMENT_SECRET_KEY,
+        "replace-with-a-long-random-secret",
+        "replace-with-a-long-unique-random-production-secret",
+        "replace-with-a-long-unique-random-jwt-signing-key",
+        "changeme",
+        "change-me",
+        "secret",
+    }
+)
 DEBUG = explicit_bool_config("DJANGO_DEBUG", default=False)
 SECRET_KEY = str(
     config(
@@ -42,10 +65,25 @@ SECRET_KEY = str(
         default=DEVELOPMENT_SECRET_KEY if DEBUG else "",
     )
 ).strip()
-if not SECRET_KEY or (not DEBUG and SECRET_KEY == DEVELOPMENT_SECRET_KEY):
-    raise ImproperlyConfigured(
-        "DJANGO_SECRET_KEY must be set to a non-default value when DEBUG is false."
-    )
+if not DEBUG:
+    if not SECRET_KEY:
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY must be set when DEBUG is false."
+        )
+    normalized_secret_key = SECRET_KEY.lower()
+    if (
+        normalized_secret_key in WEAK_SECRET_KEY_VALUES
+        or normalized_secret_key.startswith("replace-with")
+    ):
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY must not be a placeholder value "
+            "when DEBUG is false."
+        )
+    if len(SECRET_KEY.encode("utf-8")) < MIN_SECRET_KEY_BYTES:
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY must be at least 32 UTF-8 bytes "
+            "when DEBUG is false."
+        )
 
 ALLOWED_HOSTS = csv_config(
     "DJANGO_ALLOWED_HOSTS",
@@ -158,14 +196,31 @@ CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = csv_config("CSRF_TRUSTED_ORIGINS")
 
 SMS_PROVIDER = config("SMS_PROVIDER", default="disabled").lower()
+
 SMS_CONSOLE_ALLOWED = explicit_bool_config("SMS_CONSOLE_ALLOWED", default=DEBUG)
+
+SMS_MOCK_ALLOWED = explicit_bool_config("SMS_MOCK_ALLOWED", default=False)
+
 if not DEBUG and (SMS_PROVIDER == "console" or SMS_CONSOLE_ALLOWED):
     raise ImproperlyConfigured(
         "Production-like configuration cannot use or allow the console SMS provider."
     )
+
+if not DEBUG and (SMS_PROVIDER == "local-mock" or SMS_MOCK_ALLOWED):
+    raise ImproperlyConfigured(
+        "Production-like configuration cannot use or allow the local-mock SMS provider."
+    )
+
+if SMS_PROVIDER == "local-mock" and not SMS_MOCK_ALLOWED:
+    raise ImproperlyConfigured(
+        "SMS_MOCK_ALLOWED=True is required for the local-mock SMS provider."
+    )
 KAVENEGAR_API_KEY = config("KAVENEGAR_API_KEY", default="")
 KAVENEGAR_SENDER = config("KAVENEGAR_SENDER", default="")
 KAVENEGAR_VERIFY_TEMPLATE = config("KAVENEGAR_VERIFY_TEMPLATE", default="")
+SMS_PROVIDER_TIMEOUT_SECONDS = positive_float_config(
+    "SMS_PROVIDER_TIMEOUT_SECONDS", default=5
+)
 OTP_EXPIRY_SECONDS = positive_int_config("OTP_EXPIRY_SECONDS", default=120)
 OTP_RESEND_COOLDOWN_SECONDS = positive_int_config(
     "OTP_RESEND_COOLDOWN_SECONDS", default=60
@@ -247,11 +302,35 @@ if not DEBUG and not REFRESH_COOKIE_SECURE:
         "REFRESH_COOKIE_SECURE must be true when DJANGO_DEBUG is false."
     )
 
+MIN_JWT_SIGNING_KEY_BYTES = MIN_SECRET_KEY_BYTES
+WEAK_JWT_SIGNING_KEY_VALUES = WEAK_SECRET_KEY_VALUES
+JWT_SIGNING_KEY = str(config("JWT_SIGNING_KEY", default="")).strip() or SECRET_KEY
+if not DEBUG:
+    normalized_jwt_key = JWT_SIGNING_KEY.lower()
+    if not JWT_SIGNING_KEY:
+        raise ImproperlyConfigured(
+            "JWT_SIGNING_KEY or DJANGO_SECRET_KEY must be set when DEBUG is false."
+        )
+    if (
+        normalized_jwt_key in WEAK_JWT_SIGNING_KEY_VALUES
+        or normalized_jwt_key.startswith("replace-with")
+    ):
+        raise ImproperlyConfigured(
+            "The effective JWT signing key must not be a placeholder value "
+            "when DEBUG is false."
+        )
+    if len(JWT_SIGNING_KEY.encode("utf-8")) < MIN_JWT_SIGNING_KEY_BYTES:
+        raise ImproperlyConfigured(
+            "The effective JWT signing key must be at least 32 UTF-8 bytes "
+            "when DEBUG is false."
+        )
+
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(seconds=ACCESS_TOKEN_LIFETIME_SECONDS),
     "REFRESH_TOKEN_LIFETIME": timedelta(seconds=REFRESH_TOKEN_LIFETIME_SECONDS),
     "ROTATE_REFRESH_TOKENS": False,
     "BLACKLIST_AFTER_ROTATION": False,
+    "SIGNING_KEY": JWT_SIGNING_KEY,
 }
 
 SECURE_SSL_REDIRECT = explicit_bool_config(

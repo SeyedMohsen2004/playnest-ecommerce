@@ -1,9 +1,16 @@
+import logging
+import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from pathlib import Path
 from threading import Barrier
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import jwt
 import pytest
+import requests
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.exceptions import ImproperlyConfigured
@@ -11,8 +18,9 @@ from django.db import close_old_connections, connections
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from accounts.models import LoginThrottle, PhoneOTP, User
 from accounts.services import (
@@ -35,6 +43,57 @@ PHONE_NUMBER = "09123456789"
 OTHER_PHONE_NUMBER = "09987654321"
 PASSWORD = "StrongPassword!42"
 OTP_CODE = "123456"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+LONG_PRODUCTION_KEY = "production-secret-key-with-more-than-32-bytes"
+LONG_DEDICATED_JWT_KEY = "x" * 48
+PLACEHOLDER_DJANGO_SECRET = "replace-with-a-long-unique-random-production-secret"
+
+
+def _run_settings_import(code=None, **overrides):
+    env = os.environ.copy()
+    for name in (
+        "DJANGO_DEBUG",
+        "DJANGO_SECRET_KEY",
+        "JWT_SIGNING_KEY",
+        "SMS_PROVIDER_TIMEOUT_SECONDS",
+        "DJANGO_ALLOWED_HOSTS",
+        "DJANGO_SECURE_SSL_REDIRECT",
+        "CSRF_TRUSTED_ORIGINS",
+        "CORS_ALLOWED_ORIGINS",
+        "REFRESH_COOKIE_SECURE",
+        "SMS_PROVIDER",
+        "SMS_CONSOLE_ALLOWED",
+        "SMS_MOCK_ALLOWED",
+    ):
+        env.pop(name, None)
+    env.update(
+        {
+            "DJANGO_DEBUG": "False",
+            "DJANGO_SECRET_KEY": LONG_PRODUCTION_KEY,
+            "DJANGO_ALLOWED_HOSTS": "api.example.com",
+            "SMS_PROVIDER": "disabled",
+            "SMS_CONSOLE_ALLOWED": "False",
+            "SMS_MOCK_ALLOWED": "False",
+            "REFRESH_COOKIE_SECURE": "True",
+        }
+    )
+    for name, value in overrides.items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = str(value)
+    statement = code or (
+        "import config.settings as s; "
+        "print(s.JWT_SIGNING_KEY == s.SECRET_KEY, int(s.SMS_PROVIDER_TIMEOUT_SECONDS))"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", statement],
+        cwd=BACKEND_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def registration_payload(phone_number=PHONE_NUMBER):
@@ -220,6 +279,49 @@ def test_console_sms_provider_fails_closed_when_not_explicitly_allowed():
 
 
 @override_settings(
+    DEBUG=True,
+    SMS_MOCK_ALLOWED=True,
+    SMS_PROVIDER="local-mock",
+    KAVENEGAR_API_KEY="synthetic-mock-ignored-key",
+    KAVENEGAR_SENDER="synthetic-mock-ignored-sender",
+    KAVENEGAR_VERIFY_TEMPLATE="synthetic-mock-ignored-template",
+)
+def test_local_mock_sms_logs_otp_without_network_phone_or_credentials(caplog):
+    with patch("accounts.services.requests.post") as post:
+        send_sms_otp(PHONE_NUMBER, OTP_CODE)
+
+    assert OTP_CODE in caplog.text
+    for value in (
+        PHONE_NUMBER,
+        "synthetic-mock-ignored-key",
+        "synthetic-mock-ignored-sender",
+        "synthetic-mock-ignored-template",
+    ):
+        assert value not in caplog.text
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("debug", "mock_allowed"),
+    [
+        (False, True),
+        (True, False),
+        (False, False),
+    ],
+)
+def test_local_mock_sms_fails_closed_without_both_development_guards(
+    debug, mock_allowed
+):
+    with override_settings(
+        DEBUG=debug,
+        SMS_MOCK_ALLOWED=mock_allowed,
+        SMS_PROVIDER="local-mock",
+    ):
+        with pytest.raises(ImproperlyConfigured, match="local-mock"):
+            send_sms_otp(PHONE_NUMBER, OTP_CODE)
+
+
+@override_settings(
     SMS_CONSOLE_ALLOWED=True,
     SMS_PROVIDER="console",
     KAVENEGAR_API_KEY="",
@@ -263,18 +365,235 @@ def test_kavenegar_sms_provider_requires_api_key():
     KAVENEGAR_SENDER="",
     KAVENEGAR_VERIFY_TEMPLATE="playnest-otp",
 )
-@patch("kavenegar.KavenegarAPI")
-def test_kavenegar_template_delivery_is_mocked(kavenegar_api):
+@patch("accounts.services.requests.post")
+def test_kavenegar_template_delivery_is_mocked(post):
+    response = Mock()
+    response.json.return_value = {
+        "return": {"status": 200, "message": "Success"},
+        "entries": [{"messageid": 1}],
+    }
+    post.return_value = response
+
     send_sms_otp(PHONE_NUMBER, OTP_CODE)
 
-    kavenegar_api.assert_called_once_with("synthetic-api-key")
-    kavenegar_api.return_value.verify_lookup.assert_called_once_with(
-        {
-            "receptor": PHONE_NUMBER,
-            "token": OTP_CODE,
-            "template": "playnest-otp",
-        }
-    )
+    post.assert_called_once()
+    args, kwargs = post.call_args
+    assert args[0].startswith("https://api.kavenegar.com/v1/synthetic-api-key/")
+    assert args[0].endswith("/verify/lookup.json")
+    assert kwargs["timeout"] == settings.SMS_PROVIDER_TIMEOUT_SECONDS
+    assert kwargs["data"] == {
+        "receptor": PHONE_NUMBER,
+        "token": OTP_CODE,
+        "template": "playnest-otp",
+    }
+    response.raise_for_status.assert_called_once_with()
+
+
+@override_settings(
+    SMS_PROVIDER="kavenegar",
+    KAVENEGAR_API_KEY="synthetic-api-key",
+    KAVENEGAR_SENDER="synthetic-sender",
+    KAVENEGAR_VERIFY_TEMPLATE="",
+)
+@patch("accounts.services.requests.post")
+def test_kavenegar_sms_delivery_is_mocked(post):
+    response = Mock()
+    response.json.return_value = {
+        "return": {"status": 200, "message": "Success"},
+        "entries": [{"messageid": 1}],
+    }
+    post.return_value = response
+
+    send_sms_otp(PHONE_NUMBER, OTP_CODE)
+
+    args, kwargs = post.call_args
+    assert args[0].endswith("/sms/send.json")
+    assert kwargs["timeout"] == settings.SMS_PROVIDER_TIMEOUT_SECONDS
+    assert kwargs["data"] == {
+        "sender": "synthetic-sender",
+        "receptor": PHONE_NUMBER,
+        "message": f"IpakToys verification code: {OTP_CODE}",
+    }
+    response.raise_for_status.assert_called_once_with()
+
+
+@override_settings(
+    SMS_PROVIDER="kavenegar",
+    KAVENEGAR_API_KEY="synthetic-api-key",
+    KAVENEGAR_SENDER="",
+    KAVENEGAR_VERIFY_TEMPLATE="playnest-otp",
+)
+@patch("accounts.services.requests.post")
+def test_kavenegar_timeout_is_delivery_error_without_secret_logging(post, caplog):
+    caplog.set_level(logging.DEBUG, logger="accounts.services")
+    error = requests.Timeout("timed out")
+    post.side_effect = error
+
+    with pytest.raises(SMSDeliveryError, match="could not deliver") as raised:
+        send_sms_otp(PHONE_NUMBER, OTP_CODE)
+
+    assert post.call_args.kwargs["timeout"] == settings.SMS_PROVIDER_TIMEOUT_SECONDS
+    assert "Kavenegar failed to deliver an OTP." in caplog.text
+    for value in (OTP_CODE, PHONE_NUMBER, "synthetic-api-key", str(error)):
+        assert value not in caplog.text
+
+    # Transport details, including the API-key-bearing request URL, must not
+    # remain reachable through either exception chaining attribute.
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.ConnectionError("connection reset by provider"),
+        requests.RequestException("provider unavailable"),
+    ],
+    ids=["connection", "request"],
+)
+@override_settings(
+    SMS_PROVIDER="kavenegar",
+    KAVENEGAR_API_KEY="synthetic-api-key",
+    KAVENEGAR_SENDER="",
+    KAVENEGAR_VERIFY_TEMPLATE="playnest-otp",
+)
+@patch("accounts.services.requests.post")
+def test_kavenegar_other_transport_failures_are_normalized(post, caplog, error):
+    caplog.set_level(logging.DEBUG, logger="accounts.services")
+    post.side_effect = error
+
+    with pytest.raises(SMSDeliveryError, match="could not deliver"):
+        send_sms_otp(PHONE_NUMBER, OTP_CODE)
+
+    assert post.call_args.kwargs["timeout"] == settings.SMS_PROVIDER_TIMEOUT_SECONDS
+    assert "Kavenegar failed to deliver an OTP." in caplog.text
+    for value in (OTP_CODE, PHONE_NUMBER, "synthetic-api-key", str(error)):
+        assert value not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "http_error",
+    [
+        requests.HTTPError(
+            "HTTP 403 provider body 123456 09123456789 synthetic-api-key"
+        ),
+        requests.HTTPError(
+            "HTTP 500 provider body 123456 09123456789 synthetic-api-key"
+        ),
+    ],
+    ids=["403", "500"],
+)
+@override_settings(
+    SMS_PROVIDER="kavenegar",
+    KAVENEGAR_API_KEY="synthetic-api-key",
+    KAVENEGAR_SENDER="",
+    KAVENEGAR_VERIFY_TEMPLATE="playnest-otp",
+)
+@patch("accounts.services.requests.post")
+def test_kavenegar_http_errors_are_delivery_errors(post, caplog, http_error):
+    caplog.set_level(logging.DEBUG, logger="accounts.services")
+    response = Mock()
+    response.raise_for_status.side_effect = http_error
+    post.return_value = response
+
+    with pytest.raises(SMSDeliveryError, match="could not deliver") as raised:
+        send_sms_otp(PHONE_NUMBER, OTP_CODE)
+
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+    response.json.assert_not_called()
+    assert "Kavenegar failed to deliver an OTP." in caplog.text
+    for value in (OTP_CODE, PHONE_NUMBER, "synthetic-api-key", str(http_error)):
+        assert value not in caplog.text
+
+
+@override_settings(
+    SMS_PROVIDER="kavenegar",
+    KAVENEGAR_API_KEY="synthetic-api-key",
+    KAVENEGAR_SENDER="",
+    KAVENEGAR_VERIFY_TEMPLATE="playnest-otp",
+)
+@patch("accounts.services.requests.post")
+def test_kavenegar_invalid_json_is_delivery_error(post, caplog):
+    caplog.set_level(logging.DEBUG, logger="accounts.services")
+    error = ValueError("invalid body 123456 09123456789 synthetic-api-key")
+    response = Mock()
+    response.json.side_effect = error
+    post.return_value = response
+
+    with pytest.raises(SMSDeliveryError, match="invalid response"):
+        send_sms_otp(PHONE_NUMBER, OTP_CODE)
+
+    response.raise_for_status.assert_called_once_with()
+    assert "Kavenegar failed to deliver an OTP." in caplog.text
+    for value in (OTP_CODE, PHONE_NUMBER, "synthetic-api-key", str(error)):
+        assert value not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [["unexpected"], {}, {"return": []}, {"return": None}],
+)
+@override_settings(
+    SMS_PROVIDER="kavenegar",
+    KAVENEGAR_API_KEY="synthetic-api-key",
+    KAVENEGAR_SENDER="",
+    KAVENEGAR_VERIFY_TEMPLATE="playnest-otp",
+)
+@patch("accounts.services.requests.post")
+def test_kavenegar_invalid_response_structure_is_delivery_error(post, payload):
+    response = Mock()
+    response.json.return_value = payload
+    post.return_value = response
+
+    with pytest.raises(SMSDeliveryError, match="rejected|invalid response"):
+        send_sms_otp(PHONE_NUMBER, OTP_CODE)
+
+
+@override_settings(
+    SMS_PROVIDER="kavenegar",
+    KAVENEGAR_API_KEY="synthetic-api-key",
+    KAVENEGAR_SENDER="",
+    KAVENEGAR_VERIFY_TEMPLATE="playnest-otp",
+)
+@patch("accounts.services.requests.post")
+def test_kavenegar_api_rejection_is_delivery_error(post, caplog):
+    caplog.set_level(logging.DEBUG, logger="accounts.services")
+    response = Mock()
+    response.json.return_value = {
+        "return": {"status": 417, "message": "provider says 123456"},
+    }
+    post.return_value = response
+
+    with pytest.raises(SMSDeliveryError, match="rejected"):
+        send_sms_otp(PHONE_NUMBER, OTP_CODE)
+
+    assert "provider says 123456" not in caplog.text
+    assert "synthetic-api-key" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"return": {"status": 200}},
+        {"return": {"status": 200}, "entries": None},
+        {"return": {"status": 200}, "entries": "unexpected"},
+    ],
+)
+@override_settings(
+    SMS_PROVIDER="kavenegar",
+    KAVENEGAR_API_KEY="synthetic-api-key",
+    KAVENEGAR_SENDER="synthetic-sender",
+    KAVENEGAR_VERIFY_TEMPLATE="",
+)
+@patch("accounts.services.requests.post")
+def test_kavenegar_success_tolerates_missing_or_malformed_entries(post, payload):
+    response = Mock()
+    response.json.return_value = payload
+    post.return_value = response
+
+    assert send_sms_otp(PHONE_NUMBER, OTP_CODE) == payload.get("entries")
+    response.raise_for_status.assert_called_once_with()
 
 
 @patch("accounts.services.send_sms_otp", side_effect=SMSDeliveryError("unavailable"))
@@ -633,6 +952,185 @@ def test_untracked_refresh_token_is_rejected_and_cleared(client):
     assert response.status_code == 401
     assert response.cookies[settings.REFRESH_COOKIE_NAME]["max-age"] == 0
     assert not OutstandingToken.objects.filter(jti=refresh["jti"]).exists()
+
+
+def test_malformed_refresh_cookie_is_ignored_and_cleared(client):
+    client.cookies[settings.REFRESH_COOKIE_NAME] = "not-a-jwt"
+
+    response = client.post(reverse("token_refresh"))
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication session is unavailable."}
+    assert response.cookies[settings.REFRESH_COOKIE_NAME]["max-age"] == 0
+
+
+def test_jwt_access_token_uses_explicit_signing_key():
+    user = create_user(verified=True)
+    access = AccessToken.for_user(user)
+
+    assert api_settings.SIGNING_KEY == settings.JWT_SIGNING_KEY
+    claims = jwt.decode(
+        str(access),
+        settings.JWT_SIGNING_KEY,
+        algorithms=["HS256"],
+        options={"verify_exp": False},
+    )
+    assert claims["user_id"] == str(user.id)
+
+
+def test_production_accepts_valid_signing_key_default():
+    result = _run_settings_import()
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "True 5"
+
+
+@pytest.mark.parametrize(
+    ("provider", "mock_allowed"),
+    [
+        ("local-mock", "False"),
+        ("local-mock", "True"),
+        ("disabled", "True"),
+    ],
+)
+def test_production_rejects_local_mock_configuration(provider, mock_allowed):
+    result = _run_settings_import(
+        SMS_PROVIDER=provider,
+        SMS_MOCK_ALLOWED=mock_allowed,
+    )
+
+    assert result.returncode != 0
+    assert "local-mock" in result.stderr.lower()
+
+
+def test_production_blank_dedicated_key_falls_back_to_secret_key():
+    result = _run_settings_import(JWT_SIGNING_KEY="   ")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().startswith("True ")
+
+
+def test_production_dedicated_key_overrides_secret_key():
+    result = _run_settings_import(
+        code=(
+            "import config.settings as s; "
+            f"print(s.JWT_SIGNING_KEY == {LONG_DEDICATED_JWT_KEY!r}, "
+            "s.JWT_SIGNING_KEY != s.SECRET_KEY)"
+        ),
+        DJANGO_SECRET_KEY=LONG_PRODUCTION_KEY,
+        JWT_SIGNING_KEY=LONG_DEDICATED_JWT_KEY,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "True True"
+
+
+def test_production_rejects_short_dedicated_and_fallback_keys():
+    dedicated = _run_settings_import(JWT_SIGNING_KEY="short")
+    fallback = _run_settings_import(DJANGO_SECRET_KEY="short")
+
+    for result in (dedicated, fallback):
+        assert result.returncode != 0
+        assert "ImproperlyConfigured" in result.stderr
+        assert "at least 32 UTF-8 bytes" in result.stderr
+
+
+def test_production_rejects_missing_and_placeholder_signing_keys():
+    missing = _run_settings_import(DJANGO_SECRET_KEY="", JWT_SIGNING_KEY="")
+    placeholder = _run_settings_import(
+        JWT_SIGNING_KEY="replace-with-a-long-random-jwt-signing-key"
+    )
+
+    assert missing.returncode != 0
+    assert "DJANGO_SECRET_KEY must be set" in missing.stderr
+    assert placeholder.returncode != 0
+    assert "must not be a placeholder value" in placeholder.stderr
+
+
+def test_production_signing_key_length_counts_utf8_bytes():
+    valid = _run_settings_import(JWT_SIGNING_KEY="ا" * 16)
+    short = _run_settings_import(JWT_SIGNING_KEY="ا" * 15)
+
+    assert valid.returncode == 0, valid.stderr
+    assert short.returncode != 0
+    assert "at least 32 UTF-8 bytes" in short.stderr
+
+
+@pytest.mark.parametrize(
+    ("secret_key", "expected_message"),
+    [
+        (None, "DJANGO_SECRET_KEY must be set"),
+        (
+            PLACEHOLDER_DJANGO_SECRET,
+            "DJANGO_SECRET_KEY must not be a placeholder value",
+        ),
+        ("short", "DJANGO_SECRET_KEY must be at least 32 UTF-8 bytes"),
+    ],
+)
+def test_production_django_secret_is_validated_independently_of_jwt_key(
+    secret_key, expected_message
+):
+    result = _run_settings_import(
+        DJANGO_SECRET_KEY=secret_key,
+        JWT_SIGNING_KEY=LONG_DEDICATED_JWT_KEY,
+    )
+
+    assert result.returncode != 0
+    assert expected_message in result.stderr
+
+
+def test_production_accepts_valid_django_secret_with_jwt_fallback():
+    result = _run_settings_import(
+        DJANGO_SECRET_KEY=LONG_PRODUCTION_KEY,
+        JWT_SIGNING_KEY=None,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().startswith("True ")
+
+
+def test_production_accepts_valid_django_secret_with_long_dedicated_jwt_key():
+    result = _run_settings_import(
+        DJANGO_SECRET_KEY=LONG_PRODUCTION_KEY,
+        JWT_SIGNING_KEY=LONG_DEDICATED_JWT_KEY,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().startswith("False ")
+
+
+def test_development_allows_short_local_signing_key():
+    result = _run_settings_import(DJANGO_DEBUG="True", DJANGO_SECRET_KEY="short")
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, 5.0), ("2.5", 2.5), ("10", 10.0)],
+)
+def test_timeout_accepts_valid_finite_values(value, expected):
+    result = _run_settings_import(
+        code="import config.settings as s; print(repr(s.SMS_PROVIDER_TIMEOUT_SECONDS))",
+        SMS_PROVIDER_TIMEOUT_SECONDS=value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == repr(expected)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["0", "-1", "nan", "NaN", "inf", "Infinity", "-inf", "-Infinity", "abc"],
+)
+def test_timeout_rejects_invalid_values(value):
+    result = _run_settings_import(SMS_PROVIDER_TIMEOUT_SECONDS=value)
+
+    assert result.returncode != 0
+    assert (
+        "SMS_PROVIDER_TIMEOUT_SECONDS must be a positive finite number."
+        in result.stderr
+    )
 
 
 def test_active_unverified_user_cannot_use_old_access_token(client):

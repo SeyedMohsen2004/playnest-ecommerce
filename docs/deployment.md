@@ -69,7 +69,9 @@ rewrites are unnecessary.
 
 SMS OTP registration and password recovery are fail-closed by default:
 `SMS_PROVIDER=disabled`, an empty Kavenegar key, and `SMS_CONSOLE_ALLOWED=False`
-are the safe default. Configure Kavenegar only when SMS delivery is deliberately
+are the safe default. `local-mock` is a local-development-only adapter that logs
+OTP codes and must never be enabled in Staging or Production; production-like
+settings reject it. Configure Kavenegar only when SMS delivery is deliberately
 enabled after a separate review and credentials are supplied outside Git.
 
 Keep `DJANGO_SECURE_SSL_REDIRECT=False` during this transition because host

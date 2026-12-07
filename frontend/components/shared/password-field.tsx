@@ -8,11 +8,13 @@ export function PasswordField({
   helper,
   value,
   onChange,
+  autoComplete,
 }: {
   label: string;
   helper?: string;
   value: string;
   onChange: ChangeEventHandler<HTMLInputElement>;
+  autoComplete?: string;
 }) {
   const inputId = useId();
   const [isVisible, setIsVisible] = useState(false);
@@ -27,6 +29,7 @@ export function PasswordField({
       </label>
       <span className="relative mt-2 block">
         <input
+          autoComplete={autoComplete}
           className="h-12 w-full rounded-2xl border border-ink/10 bg-cream py-2 pl-12 pr-4 text-left text-sm outline-none transition placeholder:text-ink/30 focus:border-coral"
           dir="ltr"
           id={inputId}

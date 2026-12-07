@@ -5,7 +5,9 @@ from datetime import timedelta
 from enum import Enum
 from hashlib import sha256
 from hmac import new as hmac_new
+from urllib.parse import quote
 
+import requests
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.contrib.auth import password_validation
@@ -31,6 +33,35 @@ def generate_otp_code():
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
+KAVENEGAR_BASE_URL = "https://api.kavenegar.com/v1"
+
+
+def _kavenegar_request(action, method, params):
+    api_key = quote(settings.KAVENEGAR_API_KEY, safe="")
+    url = f"{KAVENEGAR_BASE_URL}/{api_key}/{action}/{method}.json"
+    response = requests.post(
+        url,
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "charset": "utf-8",
+        },
+        data=params,
+        timeout=settings.SMS_PROVIDER_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise SMSDeliveryError("SMS provider returned an invalid response.") from exc
+    if not isinstance(payload, dict):
+        raise SMSDeliveryError("SMS provider returned an invalid response.")
+    result = payload.get("return")
+    if not isinstance(result, dict) or result.get("status") != 200:
+        raise SMSDeliveryError("SMS provider rejected OTP delivery.")
+    return payload.get("entries")
+
+
 def _send_kavenegar_otp(phone_number, code):
     if not settings.KAVENEGAR_API_KEY:
         raise ImproperlyConfigured(
@@ -42,33 +73,54 @@ def _send_kavenegar_otp(phone_number, code):
             "KAVENEGAR_SENDER is required when no KAVENEGAR_VERIFY_TEMPLATE is set."
         )
 
+    transport_failed = False
     try:
-        from kavenegar import KavenegarAPI
-
-        api = KavenegarAPI(settings.KAVENEGAR_API_KEY)
         if settings.KAVENEGAR_VERIFY_TEMPLATE:
-            return api.verify_lookup(
+            return _kavenegar_request(
+                "verify",
+                "lookup",
                 {
                     "receptor": phone_number,
                     "token": code,
                     "template": settings.KAVENEGAR_VERIFY_TEMPLATE,
-                }
+                },
             )
 
-        return api.sms_send(
+        return _kavenegar_request(
+            "sms",
+            "send",
             {
                 "sender": settings.KAVENEGAR_SENDER,
                 "receptor": phone_number,
                 "message": f"IpakToys verification code: {code}",
-            }
+            },
         )
-    except Exception as exc:
+    except SMSDeliveryError:
         logger.error("Kavenegar failed to deliver an OTP.")
-        raise SMSDeliveryError("The SMS provider could not deliver the OTP.") from exc
+        raise
+    except requests.RequestException:
+        logger.error("Kavenegar failed to deliver an OTP.")
+        # The request URL contains the API key; keep details out of logs/errors.
+        transport_failed = True
+    if transport_failed:
+        raise SMSDeliveryError(
+            "The SMS provider could not deliver the OTP."
+        ) from None
 
 
 def send_sms_otp(phone_number, code):
     provider = settings.SMS_PROVIDER
+
+    if provider == "local-mock":
+        if not settings.DEBUG or not settings.SMS_MOCK_ALLOWED:
+            raise ImproperlyConfigured(
+                "The local-mock SMS provider requires DEBUG=True "
+                "and SMS_MOCK_ALLOWED=True."
+            )
+
+        logger.warning("LOCAL DEVELOPMENT SMS OTP: %s", code)
+        return None
+
     if provider == "console":
         if not settings.SMS_CONSOLE_ALLOWED:
             raise ImproperlyConfigured(
@@ -78,11 +130,13 @@ def send_sms_otp(phone_number, code):
         raise SMSDeliveryError(
             "The console SMS provider does not deliver verification codes."
         )
+
     if provider == "kavenegar":
         return _send_kavenegar_otp(phone_number, code)
 
     raise ImproperlyConfigured(
-        f"Unsupported SMS_PROVIDER '{provider}'. Use 'console' or 'kavenegar'."
+        f"Unsupported SMS_PROVIDER '{provider}'. "
+        "Use 'console', 'local-mock' or 'kavenegar'."
     )
 
 

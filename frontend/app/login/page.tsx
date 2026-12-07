@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type ChangeEventHandler, type FormEvent } from "react";
+import { useRef, useState, type ChangeEventHandler, type FormEvent } from "react";
 
+import { createSingleFlightGuard } from "@/lib/auth/submit-guard";
 import {
   getFriendlyAuthError,
   useAuth,
@@ -19,9 +20,11 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitGuardRef = useRef(createSingleFlightGuard());
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!submitGuardRef.current.tryStart()) return;
     setErrorMessage("");
     setIsSubmitting(true);
 
@@ -36,6 +39,7 @@ export default function LoginPage() {
         getFriendlyAuthError(error, "شماره موبایل یا رمز عبور اشتباه است."),
       );
     } finally {
+      submitGuardRef.current.release();
       setIsSubmitting(false);
     }
   }
@@ -58,6 +62,7 @@ export default function LoginPage() {
           value={phoneNumber}
         />
         <PasswordField
+          autoComplete="current-password"
           helper="رمز عبور خود را وارد کنید."
           label="رمز عبور"
           onChange={(event) => setPassword(event.target.value)}

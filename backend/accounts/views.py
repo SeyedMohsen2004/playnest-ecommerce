@@ -183,6 +183,12 @@ class VerifyRegistrationView(APIView):
     def post(self, request):
         serializer = VerifyRegistrationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        ip_retry_after = consume_public_otp_ip_throttle(request)
+        if ip_retry_after:
+            return Response(
+                {"detail": "Please try again later.", "retry_after": ip_retry_after},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         result = verify_registration_otp(**serializer.validated_data)
         if result.status is not VerificationStatus.VERIFIED:
             raise serializers.ValidationError({"code": GENERIC_OTP_ERROR})
@@ -307,6 +313,12 @@ class PasswordResetConfirmView(APIView):
     def post(self, request):
         serializer = PasswordResetConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        ip_retry_after = consume_public_otp_ip_throttle(request)
+        if ip_retry_after:
+            return Response(
+                {"detail": "Please try again later.", "retry_after": ip_retry_after},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         data = serializer.validated_data
         try:
             result = reset_password_with_otp(

@@ -5,7 +5,7 @@ from django.db import models
 from django.utils import timezone
 
 iranian_mobile_validator = RegexValidator(
-    regex=r"^09\d{9}$",
+    regex=r"^09[0-9]{9}$",
     message="Enter a valid Iranian mobile number starting with 09.",
 )
 

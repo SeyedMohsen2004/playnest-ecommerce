@@ -205,6 +205,20 @@ docker compose exec api python manage.py migrate
 docker compose exec api python manage.py check
 ```
 
+For manual SMS OTP UI testing without sending a real SMS, set these values in
+`.env` and recreate the API container:
+
+```bash
+SMS_PROVIDER=local-mock
+SMS_MOCK_ALLOWED=True
+```
+
+Then read the locally mocked code from `docker compose logs -f api`. The code is
+printed only to the API container log; it is never returned by an API response
+or written to frontend code. `local-mock` requires `DJANGO_DEBUG=True`, is
+rejected by Production-like settings, and must never be enabled in Staging or
+Production.
+
 Local endpoints:
 
 | Service | URL |

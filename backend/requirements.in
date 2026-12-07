@@ -1,6 +1,6 @@
 # Direct runtime dependencies shared by development and production.
-Django>=5.2,<5.3
-djangorestframework>=3.16,<3.17
+Django>=5.2.17,<5.3
+djangorestframework>=3.18.2,<3.19
 psycopg[binary]>=3.2,<3.3
 python-decouple>=3.8,<4.0
 django-filter>=25.1,<26.0
@@ -8,6 +8,10 @@ drf-spectacular>=0.28,<0.29
 djangorestframework-simplejwt>=5.5,<5.6
 django-cors-headers>=4.7,<5.0
 kavenegar>=1.1,<2.0
-Pillow>=12.3,<13.0
+Pillow>=13.0.0,<14.0
 openpyxl>=3.1,<4.0
 requests>=2.32,<3.0
+PyJWT>=2.15.0
+certifi>=2026.10.19
+urllib3>=2.8.0
+sqlparse>=0.6.0
