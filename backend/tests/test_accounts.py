@@ -286,11 +286,11 @@ def test_console_sms_provider_fails_closed_when_not_explicitly_allowed():
     KAVENEGAR_SENDER="synthetic-mock-ignored-sender",
     KAVENEGAR_VERIFY_TEMPLATE="synthetic-mock-ignored-template",
 )
-def test_local_mock_sms_logs_otp_without_network_phone_or_credentials(caplog):
+def test_local_mock_sms_does_not_log_otp_or_use_network_or_credentials(caplog):
     with patch("accounts.services.requests.post") as post:
         send_sms_otp(PHONE_NUMBER, OTP_CODE)
 
-    assert OTP_CODE in caplog.text
+    assert OTP_CODE not in caplog.text
     for value in (
         PHONE_NUMBER,
         "synthetic-mock-ignored-key",
