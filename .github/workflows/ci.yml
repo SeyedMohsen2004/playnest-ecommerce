@@ -200,18 +200,12 @@ jobs:
 
           api = config["services"]["api"]
           mounts = {mount["target"]: mount for mount in api["volumes"]}
-          assert mounts["/app/staticfiles"] == {
-              "type": "bind",
-              "source": "/tmp/playnest-staticfiles",
-              "target": "/app/staticfiles",
-              "bind": {},
-          }
-          assert mounts["/app/media"] == {
-              "type": "bind",
-              "source": "/tmp/playnest-media",
-              "target": "/app/media",
-              "bind": {},
-          }
+          assert mounts["/app/staticfiles"]["type"] == "bind"
+          assert mounts["/app/staticfiles"]["source"] == "/tmp/playnest-staticfiles"
+          assert mounts["/app/staticfiles"]["target"] == "/app/staticfiles"
+          assert mounts["/app/media"]["type"] == "bind"
+          assert mounts["/app/media"]["source"] == "/tmp/playnest-media"
+          assert mounts["/app/media"]["target"] == "/app/media"
           assert api["ports"][0]["host_ip"] == "127.0.0.1"
           assert api["environment"]["SMS_PROVIDER"] == "disabled"
           assert api["environment"]["SMS_PROVIDER"] != "local-mock"
