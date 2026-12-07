@@ -68,9 +68,9 @@ jobs:
 
       - name: Verify generated Python locks
         run: |
-            python -m piptools compile --generate-hashes --allow-unsafe --no-build-isolation --resolver=backtracking --strip-extras --no-header --output-file=requirements-build.txt requirements-build.in
-            python -m piptools compile --generate-hashes --no-build-isolation --resolver=backtracking --strip-extras --no-header --output-file=requirements.txt requirements-dev.in
-            python -m piptools compile --generate-hashes --no-build-isolation --resolver=backtracking --strip-extras --no-header --output-file=requirements.prod.txt requirements-prod.in
+          python -m piptools compile --generate-hashes --allow-unsafe --no-build-isolation --resolver=backtracking --strip-extras --no-header --output-file=requirements-build.txt requirements-build.in
+          python -m piptools compile --generate-hashes --no-build-isolation --resolver=backtracking --strip-extras --no-header --output-file=requirements.txt requirements-dev.in
+          python -m piptools compile --generate-hashes --no-build-isolation --resolver=backtracking --strip-extras --no-header --output-file=requirements.prod.txt requirements-prod.in
           git diff --exit-code -- requirements-build.txt requirements.txt requirements.prod.txt
 
       - name: Check Python environment consistency
