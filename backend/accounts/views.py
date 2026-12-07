@@ -147,7 +147,9 @@ class RegisterView(APIView):
         except RegistrationUnavailable:
             raise serializers.ValidationError(
                 {
-                    "phone_number": "Registration cannot be started for this phone number."
+                    "phone_number": (
+                        "Registration cannot be started for this phone number."
+                    )
                 }
             ) from None
         except OTPRateLimited as exc:

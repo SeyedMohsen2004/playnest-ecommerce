@@ -4,7 +4,6 @@ from io import StringIO
 import pytest
 from django.db.models.query import QuerySet
 from django.core.management import call_command
-from django.core.management.base import CommandError
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
