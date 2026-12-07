@@ -496,9 +496,7 @@ def test_kavenegar_timeout_leaves_registration_otp_unusable(client, caplog):
     assert otp.delivery_status == PhoneOTP.DeliveryStatus.UNCERTAIN
     assert otp.invalidated_at is not None
     assert otp.sent_at is None
-    assert (
-        verify_registration_otp(PHONE, "123456").status is VerificationStatus.INVALID
-    )
+    assert verify_registration_otp(PHONE, "123456").status is VerificationStatus.INVALID
     assert "123456" not in caplog.text
     assert "synthetic-api-key" not in caplog.text
 
@@ -527,9 +525,7 @@ def test_password_reset_uncertain_delivery_is_generic_and_otp_unusable(
 
     with (
         patch("accounts.services.generate_otp_code", return_value="654321"),
-        patch(
-            "accounts.services.requests.post", side_effect=provider_error
-        ) as post,
+        patch("accounts.services.requests.post", side_effect=provider_error) as post,
     ):
         known = client.post(
             reverse("accounts:password-reset"),

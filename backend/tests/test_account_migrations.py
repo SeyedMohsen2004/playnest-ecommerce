@@ -7,9 +7,7 @@ from tests import test_order_migrations as migration_helpers
 database_connection = migration_helpers.database_connection
 disposable_postgres_database = migration_helpers.disposable_postgres_database
 run_manage = migration_helpers.run_manage
-LATEST_ACCOUNTS_MIGRATION = (
-    "0004_alter_phoneotp_phone_number_alter_user_phone_number"
-)
+LATEST_ACCOUNTS_MIGRATION = "0004_alter_phoneotp_phone_number_alter_user_phone_number"
 
 
 def applied_account_migrations(database_name, config):

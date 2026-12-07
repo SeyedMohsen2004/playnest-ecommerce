@@ -144,8 +144,12 @@ class RegisterView(APIView):
                 serializer.validated_data["phone_number"],
                 serializer.registration_data(),
             )
-        except RegistrationUnavailable as exc:
-            raise serializers.ValidationError({"phone_number": str(exc)}) from exc
+        except RegistrationUnavailable:
+            raise serializers.ValidationError(
+                {
+                    "phone_number": "Registration cannot be started for this phone number."
+                }
+            ) from None
         except OTPRateLimited as exc:
             return Response(
                 {
@@ -154,9 +158,10 @@ class RegisterView(APIView):
                 },
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
-        except OTPDeliveryUnavailable as exc:
+        except OTPDeliveryUnavailable:
             return Response(
-                {"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE
+                {"detail": "Verification delivery is temporarily unavailable."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         return Response(
             {
@@ -325,9 +330,7 @@ class PasswordResetConfirmView(APIView):
                 data["phone_number"], data["code"], data["new_password"]
             )
         except DjangoValidationError as exc:
-            raise serializers.ValidationError(
-                {"new_password": exc.messages}
-            ) from exc
+            raise serializers.ValidationError({"new_password": exc.messages}) from exc
         if result.status is not VerificationStatus.VERIFIED:
             raise serializers.ValidationError({"code": GENERIC_OTP_ERROR})
         return Response({"message": "Password reset successfully."})

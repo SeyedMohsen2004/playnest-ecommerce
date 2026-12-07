@@ -103,9 +103,7 @@ def _send_kavenegar_otp(phone_number, code):
         # The request URL contains the API key; keep details out of logs/errors.
         transport_failed = True
     if transport_failed:
-        raise SMSDeliveryError(
-            "The SMS provider could not deliver the OTP."
-        ) from None
+        raise SMSDeliveryError("The SMS provider could not deliver the OTP.") from None
 
 
 def send_sms_otp(phone_number, code):
@@ -308,13 +306,17 @@ def _complete_otp_delivery(phone_number, otp_id, delivery_status):
             otp.save(update_fields=("delivery_status", "invalidated_at"))
             return False
 
-        active_sent_otps = PhoneOTP.objects.select_for_update().filter(
-            user=user,
-            phone_number=phone_number,
-            purpose=PhoneOTP.Purpose.REGISTER,
-            delivery_status=PhoneOTP.DeliveryStatus.SENT,
-            invalidated_at__isnull=True,
-        ).exclude(pk=otp.pk)
+        active_sent_otps = (
+            PhoneOTP.objects.select_for_update()
+            .filter(
+                user=user,
+                phone_number=phone_number,
+                purpose=PhoneOTP.Purpose.REGISTER,
+                delivery_status=PhoneOTP.DeliveryStatus.SENT,
+                invalidated_at__isnull=True,
+            )
+            .exclude(pk=otp.pk)
+        )
         newer_sent = active_sent_otps.filter(
             models.Q(created_at__gt=otp.created_at)
             | models.Q(created_at=otp.created_at, pk__gt=otp.pk)
@@ -450,16 +452,21 @@ def _complete_password_reset_delivery(phone_number, otp_id, delivery_status):
             otp.invalidated_at = now
             otp.save(update_fields=("delivery_status", "invalidated_at"))
             return False
-        newer_sent = PhoneOTP.objects.select_for_update().filter(
-            user=user,
-            phone_number=phone_number,
-            purpose=PhoneOTP.Purpose.PASSWORD_RESET,
-            delivery_status=PhoneOTP.DeliveryStatus.SENT,
-            invalidated_at__isnull=True,
-        ).filter(
-            models.Q(created_at__gt=otp.created_at)
-            | models.Q(created_at=otp.created_at, pk__gt=otp.pk)
-        ).exists()
+        newer_sent = (
+            PhoneOTP.objects.select_for_update()
+            .filter(
+                user=user,
+                phone_number=phone_number,
+                purpose=PhoneOTP.Purpose.PASSWORD_RESET,
+                delivery_status=PhoneOTP.DeliveryStatus.SENT,
+                invalidated_at__isnull=True,
+            )
+            .filter(
+                models.Q(created_at__gt=otp.created_at)
+                | models.Q(created_at=otp.created_at, pk__gt=otp.pk)
+            )
+            .exists()
+        )
         if otp.invalidated_at is not None or newer_sent:
             otp.delivery_status = PhoneOTP.DeliveryStatus.FAILED
             otp.invalidated_at = otp.invalidated_at or now

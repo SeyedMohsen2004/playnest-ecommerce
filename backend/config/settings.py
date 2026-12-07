@@ -67,22 +67,18 @@ SECRET_KEY = str(
 ).strip()
 if not DEBUG:
     if not SECRET_KEY:
-        raise ImproperlyConfigured(
-            "DJANGO_SECRET_KEY must be set when DEBUG is false."
-        )
+        raise ImproperlyConfigured("DJANGO_SECRET_KEY must be set when DEBUG is false.")
     normalized_secret_key = SECRET_KEY.lower()
     if (
         normalized_secret_key in WEAK_SECRET_KEY_VALUES
         or normalized_secret_key.startswith("replace-with")
     ):
         raise ImproperlyConfigured(
-            "DJANGO_SECRET_KEY must not be a placeholder value "
-            "when DEBUG is false."
+            "DJANGO_SECRET_KEY must not be a placeholder value " "when DEBUG is false."
         )
     if len(SECRET_KEY.encode("utf-8")) < MIN_SECRET_KEY_BYTES:
         raise ImproperlyConfigured(
-            "DJANGO_SECRET_KEY must be at least 32 UTF-8 bytes "
-            "when DEBUG is false."
+            "DJANGO_SECRET_KEY must be at least 32 UTF-8 bytes " "when DEBUG is false."
         )
 
 ALLOWED_HOSTS = csv_config(

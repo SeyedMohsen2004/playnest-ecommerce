@@ -32,8 +32,12 @@ def test_cleanup_command_deletes_only_expired_throttles_and_is_bounded(settings)
     expired = LoginThrottle.objects.create(
         identifier_hash="a" * 64,
         window_started_at=now
-        - timedelta(seconds=max(settings.LOGIN_FAILURE_WINDOW_SECONDS,
-                                settings.OTP_IP_WINDOW_SECONDS) + 1),
+        - timedelta(
+            seconds=max(
+                settings.LOGIN_FAILURE_WINDOW_SECONDS, settings.OTP_IP_WINDOW_SECONDS
+            )
+            + 1
+        ),
     )
     active_window = LoginThrottle.objects.create(
         identifier_hash="b" * 64,
@@ -61,8 +65,12 @@ def test_cleanup_command_does_not_delete_throttle_refreshed_after_selection(
     refreshed = LoginThrottle.objects.create(
         identifier_hash="d" * 64,
         window_started_at=now
-        - timedelta(seconds=max(settings.LOGIN_FAILURE_WINDOW_SECONDS,
-                                settings.OTP_IP_WINDOW_SECONDS) + 1),
+        - timedelta(
+            seconds=max(
+                settings.LOGIN_FAILURE_WINDOW_SECONDS, settings.OTP_IP_WINDOW_SECONDS
+            )
+            + 1
+        ),
     )
     original_delete = QuerySet.delete
 
