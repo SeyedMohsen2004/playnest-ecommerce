@@ -138,9 +138,7 @@ def test_transactional_sender_normalizes_failures_without_sensitive_logs(
 ):
     settings.SMS_PROVIDER = "kavenegar"
     settings.KAVENEGAR_API_KEY = "synthetic-secret"
-    with patch(
-        "accounts.services._kavenegar_request", side_effect=failure
-    ):
+    with patch("accounts.services._kavenegar_request", side_effect=failure):
         with pytest.raises(SMSDeliveryError):
             send_transactional_sms_template(
                 "09120000000",
@@ -205,9 +203,7 @@ def test_admin_processing_notification_is_after_commit(order, staff, settings):
     order.save(update_fields=("status",))
     with patch("accounts.services.send_transactional_sms_template") as send:
         with TestCase.captureOnCommitCallbacks(execute=False) as callbacks:
-            run_action(
-                "mark_as_processing", staff, Order.objects.filter(pk=order.pk)
-            )
+            run_action("mark_as_processing", staff, Order.objects.filter(pk=order.pk))
             send.assert_not_called()
         assert len(callbacks) == 1
         callbacks[0]()
@@ -305,9 +301,7 @@ def test_skipped_and_unchanged_admin_orders_do_not_notify(order, staff, settings
     assert send.call_args.kwargs["token"] == str(order.pk)
 
 
-def test_paid_payment_notifies_once_after_commit(
-    customer, order, product, settings
-):
+def test_paid_payment_notifies_once_after_commit(customer, order, product, settings):
     settings.KAVENEGAR_ORDER_STATUS_TEMPLATE = "synthetic-order-template"
     OrderItem.objects.create(
         order=order,
