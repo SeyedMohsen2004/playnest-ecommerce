@@ -11,6 +11,7 @@ from orders.models import Cart, CartItem, Coupon, Order, OrderItem, ShippingSett
 from orders.services import (
     OrderCancellationNotAllowed,
     cancel_order,
+    notify_order_status_after_commit,
     transition_fulfillment_orders,
     update_order_postal_tracking,
 )
@@ -656,6 +657,7 @@ class OrderAdmin(admin.ModelAdmin):
             if not result.cancelled:
                 continue
             changed_orders.append(result.order)
+            notify_order_status_after_commit(result.order, Order.Status.CANCELLED)
             self.log_change(
                 request,
                 result.order,
@@ -695,6 +697,7 @@ class OrderAdmin(admin.ModelAdmin):
                     selected_ids, to_status=to_status
                 )
                 for order, old_status in changed_orders:
+                    notify_order_status_after_commit(order, to_status)
                     self.log_change(
                         request,
                         order,

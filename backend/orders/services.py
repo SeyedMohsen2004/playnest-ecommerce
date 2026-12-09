@@ -1,9 +1,12 @@
+import logging
 from dataclasses import dataclass
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from accounts.models import iranian_mobile_validator
 from orders.models import (
     Cart,
     CartItem,
@@ -20,6 +23,60 @@ from orders.pricing import (
 )
 from orders.tracking import normalize_postal_tracking_code
 from products.models import Product
+
+logger = logging.getLogger(__name__)
+
+
+ORDER_STATUS_SMS_LABELS = {
+    Order.Status.PAID: "پرداخت با موفقیت انجام شد و سفارش در انتظار تایید است",
+    Order.Status.PROCESSING: "آماده‌سازی سفارش آغاز شد",
+    Order.Status.SHIPPED: "سفارش ارسال شد",
+    Order.Status.DELIVERED: "سفارش تحویل داده شد",
+    Order.Status.CANCELLED: "سفارش لغو شد",
+}
+
+
+def notify_order_status_after_commit(order, status):
+    """Schedule a safe status message using an immutable snapshot of order data."""
+    if status not in ORDER_STATUS_SMS_LABELS:
+        return
+    phone_number = str(order.recipient_phone or "")
+    try:
+        iranian_mobile_validator(phone_number)
+    except ValidationError:
+        logger.warning("Order status SMS skipped because recipient phone is invalid.")
+        return
+    order_id = str(order.pk)
+    tracking_code = str(order.postal_tracking_code or "")
+    status_label = ORDER_STATUS_SMS_LABELS[status]
+    template = settings.KAVENEGAR_ORDER_STATUS_TEMPLATE
+    if not template:
+        logger.warning(
+            "Order status SMS skipped because its template is not configured."
+        )
+        return
+    if status in (Order.Status.SHIPPED, Order.Status.DELIVERED) and tracking_code:
+        detail = f"کد رهگیری پستی: {tracking_code}"
+    else:
+        detail = "از خرید شما سپاسگزاریم."
+
+    def deliver():
+        try:
+            from accounts.services import send_transactional_sms_template
+
+            send_transactional_sms_template(
+                phone_number,
+                template,
+                token=order_id,
+                token2=status_label,
+                token3=detail,
+            )
+        except Exception:
+            # The order/payment transaction has committed; delivery must not
+            # turn a successful customer or admin operation into an error.
+            logger.error("Order status SMS delivery failed.")
+
+    transaction.on_commit(deliver)
 
 
 class OrderCancellationNotAllowed(Exception):

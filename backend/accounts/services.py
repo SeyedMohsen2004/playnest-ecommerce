@@ -138,6 +138,59 @@ def send_sms_otp(phone_number, code):
     )
 
 
+def send_transactional_sms_template(phone_number, template, *, token, token2, token3):
+    """Send a Kavenegar lookup template with three application supplied tokens."""
+    if not template:
+        raise ImproperlyConfigured(
+            "A Kavenegar transactional SMS template is required."
+        )
+    provider = settings.SMS_PROVIDER
+    if provider == "local-mock":
+        if not settings.DEBUG or not settings.SMS_MOCK_ALLOWED:
+            raise ImproperlyConfigured(
+                "The local-mock SMS provider requires DEBUG=True "
+                "and SMS_MOCK_ALLOWED=True."
+            )
+        return None
+    if provider == "console":
+        if not settings.SMS_CONSOLE_ALLOWED:
+            raise ImproperlyConfigured(
+                "The console SMS provider is disabled outside explicit development "
+                "or test configuration."
+            )
+        raise SMSDeliveryError("The console SMS provider does not deliver messages.")
+    if provider != "kavenegar":
+        raise ImproperlyConfigured(
+            f"Unsupported SMS_PROVIDER '{provider}'. "
+            "Use 'console', 'local-mock' or 'kavenegar'."
+        )
+    if not settings.KAVENEGAR_API_KEY:
+        raise ImproperlyConfigured(
+            "KAVENEGAR_API_KEY is required when SMS_PROVIDER is 'kavenegar'."
+        )
+
+    try:
+        return _kavenegar_request(
+            "verify",
+            "lookup",
+            {
+                "receptor": phone_number,
+                "token": token,
+                "token2": token2,
+                "token3": token3,
+                "template": template,
+            },
+        )
+    except SMSDeliveryError:
+        logger.error("Kavenegar failed to deliver a transactional SMS.")
+        raise
+    except requests.RequestException:
+        logger.error("Kavenegar failed to deliver a transactional SMS.")
+        raise SMSDeliveryError(
+            "The SMS provider could not deliver the message."
+        ) from None
+
+
 class OTPPolicyError(RuntimeError):
     pass
 
