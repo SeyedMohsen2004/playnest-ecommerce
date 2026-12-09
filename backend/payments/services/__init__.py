@@ -19,6 +19,7 @@ from orders.services import (
     lock_order_and_payments,
     lock_order_and_payments_for_payment,
     lock_user_cart,
+    notify_order_status_after_commit,
 )
 from payments.models import Payment
 from payments.services.zarinpal import (
@@ -281,6 +282,7 @@ def finalize_verified_payment(
 ):
     """Finalize verified gateway state exactly once under row locks."""
     order, payments, payment = lock_order_and_payments_for_payment(payment_id)
+    previous_order_status = order.status
     if payment.authority != authority:
         raise ValidationError("Payment authority does not match.")
 
@@ -470,6 +472,12 @@ def finalize_verified_payment(
                 "updated_at",
             )
         )
+
+    if (
+        previous_order_status != Order.Status.PAID
+        and finalized_order.status == Order.Status.PAID
+    ):
+        notify_order_status_after_commit(finalized_order, Order.Status.PAID)
 
     return PaymentFinalizationResult(
         payment.id,
