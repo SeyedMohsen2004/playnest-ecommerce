@@ -80,8 +80,8 @@ def test_transactional_sender_uses_verify_lookup_token_mapping(settings):
             "09120000000",
             "synthetic-order-template",
             token="42",
-            token2="سفارش ارسال شد",
-            token3="کد رهگیری پستی: TRACK-42",
+            token10="سفارش ارسال شد",
+            token20="کد رهگیری پستی: TRACK-42",
         )
 
     assert result == ["accepted"]
@@ -91,8 +91,8 @@ def test_transactional_sender_uses_verify_lookup_token_mapping(settings):
         {
             "receptor": "09120000000",
             "token": "42",
-            "token2": "سفارش ارسال شد",
-            "token3": "کد رهگیری پستی: TRACK-42",
+            "token10": "سفارش ارسال شد",
+            "token20": "کد رهگیری پستی: TRACK-42",
             "template": "synthetic-order-template",
         },
     )
@@ -102,7 +102,7 @@ def test_transactional_sender_requires_a_dedicated_template(settings):
     settings.SMS_PROVIDER = "kavenegar"
     with pytest.raises(ImproperlyConfigured, match="template is required"):
         send_transactional_sms_template(
-            "09120000000", "", token="42", token2="ارسال شد", token3="سپاسگزاریم"
+            "09120000000", "", token="42", token10="ارسال شد", token20="سپاسگزاریم"
         )
 
 
@@ -119,8 +119,8 @@ def test_transactional_sender_uses_configured_kavenegar_timeout(settings):
             "09120000000",
             "synthetic-order-template",
             token="42",
-            token2="ارسال شد",
-            token3="از خرید شما سپاسگزاریم.",
+            token10="ارسال شد",
+            token20="از خرید شما سپاسگزاریم.",
         )
 
     assert post.call_args.kwargs["timeout"] == 7
@@ -144,8 +144,8 @@ def test_transactional_sender_normalizes_failures_without_sensitive_logs(
                 "09120000000",
                 "synthetic-order-template",
                 token="42",
-                token2="ارسال شد",
-                token3="از خرید شما سپاسگزاریم.",
+                token10="ارسال شد",
+                token20="از خرید شما سپاسگزاریم.",
             )
 
     assert "09120000000" not in caplog.text
@@ -212,8 +212,8 @@ def test_admin_processing_notification_is_after_commit(order, staff, settings):
         order.recipient_phone,
         "synthetic-order-template",
         token=str(order.pk),
-        token2="آماده‌سازی سفارش آغاز شد",
-        token3="از خرید شما سپاسگزاریم.",
+        token10="آماده‌سازی سفارش آغاز شد",
+        token20="از خرید شما سپاسگزاریم.",
     )
 
 
@@ -226,8 +226,8 @@ def test_shipped_notification_contains_tracking_code(order, staff, settings):
         with TestCase.captureOnCommitCallbacks(execute=True):
             run_action("mark_as_shipped", staff, Order.objects.filter(pk=order.pk))
 
-    assert send.call_args.kwargs["token2"] == "سفارش ارسال شد"
-    assert send.call_args.kwargs["token3"] == "کد رهگیری پستی: POST-123"
+    assert send.call_args.kwargs["token10"] == "سفارش ارسال شد"
+    assert send.call_args.kwargs["token20"] == "کد رهگیری پستی: POST-123"
 
 
 def test_delivered_notification(order, staff, settings):
@@ -238,7 +238,7 @@ def test_delivered_notification(order, staff, settings):
         with TestCase.captureOnCommitCallbacks(execute=True):
             run_action("mark_as_delivered", staff, Order.objects.filter(pk=order.pk))
 
-    assert send.call_args.kwargs["token2"] == "سفارش تحویل داده شد"
+    assert send.call_args.kwargs["token10"] == "سفارش تحویل داده شد"
 
 
 def test_admin_cancellation_notifies_but_customer_cancellation_does_not(
@@ -249,7 +249,7 @@ def test_admin_cancellation_notifies_but_customer_cancellation_does_not(
         with TestCase.captureOnCommitCallbacks(execute=True):
             run_action("mark_as_cancelled", staff, Order.objects.filter(pk=order.pk))
     assert send.call_count == 1
-    assert send.call_args.kwargs["token2"] == "سفارش لغو شد"
+    assert send.call_args.kwargs["token10"] == "سفارش لغو شد"
 
     another_order = Order.objects.create(
         user=order.user,
@@ -342,7 +342,7 @@ def test_paid_payment_notifies_once_after_commit(customer, order, product, setti
     order.refresh_from_db()
     assert order.status == Order.Status.PAID
     send.assert_called_once()
-    assert send.call_args.kwargs["token2"] == (
+    assert send.call_args.kwargs["token10"] == (
         "پرداخت با موفقیت انجام شد و سفارش در انتظار تایید است"
     )
 

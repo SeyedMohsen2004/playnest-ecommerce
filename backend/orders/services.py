@@ -68,8 +68,8 @@ def notify_order_status_after_commit(order, status):
                 phone_number,
                 template,
                 token=order_id,
-                token2=status_label,
-                token3=detail,
+                token10=status_label,
+                token20=detail,
             )
         except Exception:
             # The order/payment transaction has committed; delivery must not
