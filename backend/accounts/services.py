@@ -138,9 +138,7 @@ def send_sms_otp(phone_number, code):
     )
 
 
-def send_transactional_sms_template(
-    phone_number, template, *, token, token10, token20
-):
+def send_transactional_sms_template(phone_number, template, *, token, token10, token20):
     """Send a Kavenegar lookup template with three application supplied tokens."""
     if not template:
         raise ImproperlyConfigured(
