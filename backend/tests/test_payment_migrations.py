@@ -4,7 +4,6 @@ import pytest
 from django.db import connections
 from django.db.migrations.executor import MigrationExecutor
 
-
 pytestmark = pytest.mark.django_db(transaction=True)
 
 BEFORE_LIFECYCLE = [("payments", "0003_torobpay_and_payment_settings")]
@@ -80,9 +79,7 @@ def test_lifecycle_backfill_classifies_legacy_attempts_conservatively():
             authority="AUTH-FAIL-2",
         )
 
-        no_nok = make_payment(
-            make_order(), status="failed", authority="AUTH-NO-NOK"
-        )
+        no_nok = make_payment(make_order(), status="failed", authority="AUTH-NO-NOK")
         pending = make_payment(make_order(), authority="AUTH-PENDING")
         successful_evidence = make_payment(
             make_order(),
@@ -115,9 +112,7 @@ def test_lifecycle_backfill_classifies_legacy_attempts_conservatively():
         Payment = executor.loader.project_state(LATEST).apps.get_model(
             "payments", "Payment"
         )
-        lifecycle_by_id = dict(
-            Payment.objects.values_list("pk", "attempt_lifecycle")
-        )
+        lifecycle_by_id = dict(Payment.objects.values_list("pk", "attempt_lifecycle"))
 
         assert lifecycle_by_id[failed_one.pk] == "terminal"
         assert lifecycle_by_id[failed_two.pk] == "terminal"
