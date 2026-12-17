@@ -2,6 +2,17 @@ from django.db import migrations, models
 from django.db.models import Count, Q
 
 
+def definitively_failed_zarinpal_q():
+    return (
+        Q(gateway="zarinpal")
+        & Q(status="failed")
+        & Q(status_from_gateway="NOK")
+        & (Q(ref_id__isnull=True) | Q(ref_id=""))
+        & Q(verified_at__isnull=True)
+        & Q(paid_at__isnull=True)
+    )
+
+
 def preflight_unresolved_duplicates(apps, schema_editor):
     Payment = apps.get_model("payments", "Payment")
     db = schema_editor.connection.alias
@@ -10,6 +21,7 @@ def preflight_unresolved_duplicates(apps, schema_editor):
     duplicates = list(
         Payment.objects.using(db)
         .exclude(status="paid")
+        .exclude(definitively_failed_zarinpal_q())
         .values("order_id")
         .annotate(attempt_count=Count("pk"))
         .filter(attempt_count__gt=1)
@@ -33,6 +45,16 @@ def backfill_attempt_lifecycle(apps, schema_editor):
         if payment.status == "paid":
             lifecycle = "terminal"
             stage = "authority_or_token_received" if has_handle else "not_started"
+        elif (
+            payment.gateway == "zarinpal"
+            and payment.status == "failed"
+            and payment.status_from_gateway == "NOK"
+            and not payment.ref_id
+            and payment.verified_at is None
+            and payment.paid_at is None
+        ):
+            lifecycle = "terminal"
+            stage = "authority_or_token_received" if has_handle else "create_request_sent"
         elif has_handle:
             lifecycle = "uncertain" if payment.status != "pending" else "open"
             stage = "authority_or_token_received"
