@@ -143,8 +143,14 @@ def test_preflight_rejects_multiple_unresolved_attempts_without_partial_state():
     connection = connections["default"]
     executor = MigrationExecutor(connection)
     executor.migrate(BEFORE_LIFECYCLE)
+    user_id = None
     try:
         make_order, make_payment = historical_records(executor)
+        apps = executor.loader.project_state(BEFORE_LIFECYCLE).apps
+        User = apps.get_model("accounts", "User")
+        Order = apps.get_model("orders", "Order")
+        Payment = apps.get_model("payments", "Payment")
+        user_id = User.objects.get(phone_number="09129990001").pk
         order = make_order()
         make_payment(order, status="failed", authority="AUTH-UNCERTAIN-1")
         make_payment(order, status="failed", authority="AUTH-UNCERTAIN-2")
@@ -168,4 +174,8 @@ def test_preflight_rejects_multiple_unresolved_attempts_without_partial_state():
         assert "attempt_lifecycle" not in columns
         assert "request_stage" not in columns
     finally:
+        if user_id is not None:
+            Payment.objects.filter(user_id=user_id).delete()
+            Order.objects.filter(user_id=user_id).delete()
+            User.objects.filter(pk=user_id).delete()
         MigrationExecutor(connection).migrate(LATEST)
