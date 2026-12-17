@@ -115,7 +115,9 @@ class TorobPayService:
     def eligible(self, amount_rial, *, cache_ttl=0):
         if not 200_000 <= amount_rial <= 1_000_000_000:
             return {"eligible": False, "title_message": "", "description": ""}
-        cache_key = f"payments.torobpay.eligibility.v1.{self._token_cache_key()}.{amount_rial}"
+        cache_key = (
+            f"payments.torobpay.eligibility.v1.{self._token_cache_key()}.{amount_rial}"
+        )
         if cache_ttl:
             cached = cache.get(cache_key)
             if cached is not None:

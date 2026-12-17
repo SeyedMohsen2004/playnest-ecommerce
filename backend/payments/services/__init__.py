@@ -195,7 +195,10 @@ def request_payment(payment):
     ):
         return payment
 
-    if payment.gateway == Payment.Gateway.ZARINPAL and not settings.ZARINPAL_MERCHANT_ID:
+    if (
+        payment.gateway == Payment.Gateway.ZARINPAL
+        and not settings.ZARINPAL_MERCHANT_ID
+    ):
         raise ValidationError("ZarinPal is not configured.")
 
     with transaction.atomic():
@@ -204,8 +207,9 @@ def request_payment(payment):
         )
         if locked_payment.authority or locked_payment.gateway_token:
             return locked_payment
-        if locked_payment.request_stage == Payment.RequestStage.CREATE_REQUEST_SENT or (
-            locked_payment.attempt_lifecycle == Payment.AttemptLifecycle.UNCERTAIN
+        if (
+            locked_payment.request_stage == Payment.RequestStage.CREATE_REQUEST_SENT
+            or (locked_payment.attempt_lifecycle == Payment.AttemptLifecycle.UNCERTAIN)
         ):
             return locked_payment
         if locked_payment.status != Payment.Status.PENDING:
@@ -250,18 +254,27 @@ def request_payment(payment):
             eligibility = torob.eligible(amount_rial)
             if not eligibility["eligible"]:
                 _finish_precreation_rejection(payment.pk, "eligibility_rejected")
-                raise ValidationError("خرید اعتباری ترب‌پی برای این مبلغ در دسترس نیست.")
+                raise ValidationError(
+                    "خرید اعتباری ترب‌پی برای این مبلغ در دسترس نیست."
+                )
             payload = build_torobpay_payload(payment)
             with transaction.atomic():
                 order, _payments, locked_payment = lock_order_and_payments_for_payment(
                     payment.pk
                 )
-                if locked_payment.status != Payment.Status.PENDING or order.status not in (
-                    Order.Status.PENDING,
-                    Order.Status.PAYMENT_FAILED,
+                if (
+                    locked_payment.status != Payment.Status.PENDING
+                    or order.status
+                    not in (
+                        Order.Status.PENDING,
+                        Order.Status.PAYMENT_FAILED,
+                    )
                 ):
                     raise ValidationError("Only pending payments can be requested.")
-                if locked_payment.request_stage != Payment.RequestStage.ELIGIBILITY_CHECK:
+                if (
+                    locked_payment.request_stage
+                    != Payment.RequestStage.ELIGIBILITY_CHECK
+                ):
                     return locked_payment
                 locked_payment.request_stage = Payment.RequestStage.CREATE_REQUEST_SENT
                 locked_payment.attempt_lifecycle = Payment.AttemptLifecycle.UNCERTAIN
@@ -285,10 +298,14 @@ def request_payment(payment):
         else:
             raise ValidationError("درگاه پرداخت معتبر نیست.")
     except ZarinPalError:
-        _mark_request_uncertain(payment.pk, message="ZarinPal create outcome is unresolved.")
+        _mark_request_uncertain(
+            payment.pk, message="ZarinPal create outcome is unresolved."
+        )
         return Payment.objects.get(pk=payment.pk)
     except TorobPayError as exc:
-        _mark_request_uncertain(payment.pk, message="TorobPay create outcome is unresolved.")
+        _mark_request_uncertain(
+            payment.pk, message="TorobPay create outcome is unresolved."
+        )
         payment.refresh_from_db()
         if payment.request_stage == Payment.RequestStage.CREATE_REQUEST_SENT:
             return payment
@@ -296,7 +313,9 @@ def request_payment(payment):
     except Exception:
         # Do not clear the barrier after an arbitrary exception: provider POST
         # processing may have succeeded before the response was lost.
-        _mark_request_uncertain(payment.pk, message="Payment creation outcome is unresolved.")
+        _mark_request_uncertain(
+            payment.pk, message="Payment creation outcome is unresolved."
+        )
         raise
 
     with transaction.atomic():
@@ -365,7 +384,9 @@ def _mark_request_uncertain(payment_id, *, message):
     ):
         payment.attempt_lifecycle = Payment.AttemptLifecycle.UNCERTAIN
         payment.gateway_message = message[:255]
-        payment.save(update_fields=("attempt_lifecycle", "gateway_message", "updated_at"))
+        payment.save(
+            update_fields=("attempt_lifecycle", "gateway_message", "updated_at")
+        )
 
 
 @transaction.atomic
@@ -398,7 +419,11 @@ def _record_reconciliation_observation(payment_id, provider_state, ownership_tok
     payment.last_reconciled_at = timezone.now()
     payment.last_reconciliation_outcome = str(provider_state)[:64]
     payment.save(
-        update_fields=("last_reconciled_at", "last_reconciliation_outcome", "updated_at")
+        update_fields=(
+            "last_reconciled_at",
+            "last_reconciliation_outcome",
+            "updated_at",
+        )
     )
     return payment
 
@@ -408,12 +433,9 @@ def _claim_provider_operation(payment_id):
     """Claim reconciliation in a short transaction; provider I/O runs unlocked."""
     _order, _payments, payment = lock_order_and_payments_for_payment(payment_id)
     now = timezone.now()
-    reconcilable = (
-        payment.status == Payment.Status.PENDING
-        or (
-            payment.status == Payment.Status.FAILED
-            and payment.attempt_lifecycle == Payment.AttemptLifecycle.UNCERTAIN
-        )
+    reconcilable = payment.status == Payment.Status.PENDING or (
+        payment.status == Payment.Status.FAILED
+        and payment.attempt_lifecycle == Payment.AttemptLifecycle.UNCERTAIN
     )
     if (
         payment.gateway != Payment.Gateway.TOROBPAY
@@ -421,14 +443,23 @@ def _claim_provider_operation(payment_id):
         or payment.attempt_lifecycle == Payment.AttemptLifecycle.TERMINAL
     ):
         return None
-    if payment.provider_operation_lease_until and payment.provider_operation_lease_until > now:
+    if (
+        payment.provider_operation_lease_until
+        and payment.provider_operation_lease_until > now
+    ):
         return None
     token = uuid.uuid4()
     payment.provider_operation_token = token
     # This is deliberately longer than the expected sequence of bounded calls.
     # Provider operation stages below prevent replay after an ambiguous timeout.
     payment.provider_operation_lease_until = now + timedelta(minutes=5)
-    payment.save(update_fields=("provider_operation_token", "provider_operation_lease_until", "updated_at"))
+    payment.save(
+        update_fields=(
+            "provider_operation_token",
+            "provider_operation_lease_until",
+            "updated_at",
+        )
+    )
     return token
 
 
@@ -439,7 +470,13 @@ def _release_provider_operation(payment_id, token):
         return False
     payment.provider_operation_token = None
     payment.provider_operation_lease_until = None
-    payment.save(update_fields=("provider_operation_token", "provider_operation_lease_until", "updated_at"))
+    payment.save(
+        update_fields=(
+            "provider_operation_token",
+            "provider_operation_lease_until",
+            "updated_at",
+        )
+    )
     return True
 
 
@@ -480,7 +517,10 @@ def _record_provider_verify_success(payment_id, ownership_token, transaction_id)
     transaction_id = str(transaction_id or "").strip()
     if not transaction_id:
         return False
-    if payment.provider_transaction_id and payment.provider_transaction_id != transaction_id:
+    if (
+        payment.provider_transaction_id
+        and payment.provider_transaction_id != transaction_id
+    ):
         raise ValidationError("TorobPay Verify transaction reference did not match.")
     payment.provider_transaction_id = transaction_id
     payment.verified_at = payment.verified_at or timezone.now()
@@ -566,7 +606,9 @@ def reconcile_torobpay_payment(payment_id, *, torob_service=None, allow_verify=F
     if token is None:
         return None
     try:
-        return _reconcile_torobpay_claimed(payment_id, token, torob_service=torob_service, allow_verify=allow_verify)
+        return _reconcile_torobpay_claimed(
+            payment_id, token, torob_service=torob_service, allow_verify=allow_verify
+        )
     except (TorobPayError, ValidationError):
         _record_provider_uncertainty(
             payment_id,
@@ -578,7 +620,9 @@ def reconcile_torobpay_payment(payment_id, *, torob_service=None, allow_verify=F
         _release_provider_operation(payment_id, token)
 
 
-def _reconcile_torobpay_claimed(payment_id, token, *, torob_service=None, allow_verify=False):
+def _reconcile_torobpay_claimed(
+    payment_id, token, *, torob_service=None, allow_verify=False
+):
     payment = Payment.objects.select_related("order").get(pk=payment_id)
     if payment.gateway != Payment.Gateway.TOROBPAY or not payment.gateway_token:
         raise ValidationError("TorobPay payment token is unavailable.")
@@ -610,17 +654,23 @@ def _reconcile_torobpay_claimed(payment_id, token, *, torob_service=None, allow_
     stage = payment.provider_operation_stage
     if stage == "verify_sent" and provider_status.status == "PENDING":
         _record_provider_uncertainty(
-            payment.pk, token, "Verify outcome remains unresolved; Verify was not retried."
+            payment.pk,
+            token,
+            "Verify outcome remains unresolved; Verify was not retried.",
         )
         return None
     if stage == "settlement_sent" and provider_status.status != "SETTLE":
         _record_provider_uncertainty(
-            payment.pk, token, "Settlement outcome remains unresolved; Settlement was not retried."
+            payment.pk,
+            token,
+            "Settlement outcome remains unresolved; Settlement was not retried.",
         )
         return None
     if stage == "revert_sent" and provider_status.status == "PENDING":
         _record_provider_uncertainty(
-            payment.pk, token, "Revert outcome remains unresolved; Revert was not retried."
+            payment.pk,
+            token,
+            "Revert outcome remains unresolved; Revert was not retried.",
         )
         return None
 
@@ -630,7 +680,9 @@ def _reconcile_torobpay_claimed(payment_id, token, *, torob_service=None, allow_
         # background status lookup alone cannot distinguish the provider state.
         if not allow_verify:
             _record_provider_uncertainty(
-                payment.pk, token, "TorobPay remains in a pending provider state.",
+                payment.pk,
+                token,
+                "TorobPay remains in a pending provider state.",
                 callback_status="PENDING",
             )
             return None
@@ -640,7 +692,9 @@ def _reconcile_torobpay_claimed(payment_id, token, *, torob_service=None, allow_
         if not _has_matching_transaction_reference(
             verified.transaction_id, provider_status.transaction_id
         ):
-            raise ValidationError("TorobPay Verify transaction reference did not match.")
+            raise ValidationError(
+                "TorobPay Verify transaction reference did not match."
+            )
         if not _record_provider_verify_success(
             payment.pk, token, provider_status.transaction_id
         ):
@@ -680,7 +734,8 @@ def _reconcile_torobpay_claimed(payment_id, token, *, torob_service=None, allow_
             return None
         if settled_status.status != "SETTLE":
             _record_provider_uncertainty(
-                payment.pk, token,
+                payment.pk,
+                token,
                 "TorobPay Settlement is not yet confirmed by Status.",
                 callback_status=settled_status.status,
             )
@@ -698,7 +753,9 @@ def _reconcile_torobpay_claimed(payment_id, token, *, torob_service=None, allow_
         gateway_response={"provider_status": "SETTLE"},
     )
     with transaction.atomic():
-        _order, _payments, locked_payment = lock_order_and_payments_for_payment(payment.pk)
+        _order, _payments, locked_payment = lock_order_and_payments_for_payment(
+            payment.pk
+        )
         if not _has_provider_operation_ownership(locked_payment, token):
             return None
         return finalize_verified_payment(
@@ -726,12 +783,12 @@ def _validated_torob_status(torob, payment, *, expected_transaction_id=""):
 
 
 def _has_matching_transaction_reference(actual, expected):
-    return bool(str(actual or "").strip()) and str(actual).strip() == str(expected).strip()
+    return (
+        bool(str(actual or "").strip()) and str(actual).strip() == str(expected).strip()
+    )
 
 
-def _record_provider_uncertainty(
-    payment_id, token, message, *, callback_status="OK"
-):
+def _record_provider_uncertainty(payment_id, token, message, *, callback_status="OK"):
     return record_verification_uncertainty(
         payment_id,
         callback_status=callback_status,
@@ -801,7 +858,9 @@ def _revert_torobpay_claimed(payment_id, token, *, torob_service=None):
     # Revert precondition is specifically W_FOR_VERIFY, which this API result
     # cannot distinguish. Do not issue Revert based on ambiguous PENDING.
     _record_provider_uncertainty(
-        payment.pk, token, "TorobPay failure is not confirmed; payment remains unresolved.",
+        payment.pk,
+        token,
+        "TorobPay failure is not confirmed; payment remains unresolved.",
         callback_status="FAILED",
     )
     return "UNRESOLVED", None
@@ -885,7 +944,10 @@ def record_verification_uncertainty(
 ):
     """Persist safe diagnostics while keeping an uncertain payment retryable."""
     _order, _payments, payment = lock_order_and_payments_for_payment(payment_id)
-    if payment.status == Payment.Status.PAID or payment.attempt_lifecycle == Payment.AttemptLifecycle.TERMINAL:
+    if (
+        payment.status == Payment.Status.PAID
+        or payment.attempt_lifecycle == Payment.AttemptLifecycle.TERMINAL
+    ):
         return payment
     if ownership_token is not None and not _has_provider_operation_ownership(
         payment, ownership_token
@@ -957,7 +1019,9 @@ def finalize_verified_payment(
                 "updated_at",
             )
         )
-        _flag_manual_review(order, LATE_SUCCESS_CONFLICT_REVIEW_REASON, keep_status=True)
+        _flag_manual_review(
+            order, LATE_SUCCESS_CONFLICT_REVIEW_REASON, keep_status=True
+        )
         logger.critical(
             "A terminal failed payment later returned authoritative success evidence.",
             extra={"payment_id": payment.id, "order_id": order.id},

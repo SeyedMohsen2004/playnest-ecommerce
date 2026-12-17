@@ -234,8 +234,8 @@ class PaymentAdmin(admin.ModelAdmin):
         if request.method == "POST" and form.is_valid():
             try:
                 with transaction.atomic():
-                    order, payments, locked_payment = lock_order_and_payments_for_payment(
-                        payment.pk
+                    order, payments, locked_payment = (
+                        lock_order_and_payments_for_payment(payment.pk)
                     )
                     if (
                         locked_payment.attempt_lifecycle
@@ -249,7 +249,8 @@ class PaymentAdmin(admin.ModelAdmin):
                     if (
                         locked_payment.provider_operation_token is not None
                         and locked_payment.provider_operation_lease_until is not None
-                        and locked_payment.provider_operation_lease_until > timezone.now()
+                        and locked_payment.provider_operation_lease_until
+                        > timezone.now()
                     ):
                         raise ValidationError(
                             "Provider reconciliation is active. Wait for it to finish before resolving this attempt."
@@ -265,7 +266,9 @@ class PaymentAdmin(admin.ModelAdmin):
                     reason = form.cleaned_data["reason"].strip()
                     evidence = form.cleaned_data["evidence"].strip()
                     if not reason or not evidence:
-                        raise ValidationError("Reason and provider evidence are required.")
+                        raise ValidationError(
+                            "Reason and provider evidence are required."
+                        )
                     locked_payment.attempt_lifecycle = Payment.AttemptLifecycle.TERMINAL
                     if locked_payment.status == Payment.Status.PENDING:
                         locked_payment.status = Payment.Status.FAILED
@@ -296,13 +299,13 @@ class PaymentAdmin(admin.ModelAdmin):
                             "updated_at",
                         )
                     )
-                    if (
-                        order.status in (Order.Status.PENDING, Order.Status.PAYMENT_FAILED)
-                        and not any(
-                            item.pk != locked_payment.pk
-                            and item.status == Payment.Status.PAID
-                            for item in payments
-                        )
+                    if order.status in (
+                        Order.Status.PENDING,
+                        Order.Status.PAYMENT_FAILED,
+                    ) and not any(
+                        item.pk != locked_payment.pk
+                        and item.status == Payment.Status.PAID
+                        for item in payments
                     ):
                         order.status = Order.Status.PAYMENT_FAILED
                         order.save(update_fields=("status", "updated_at"))
@@ -325,9 +328,7 @@ class PaymentAdmin(admin.ModelAdmin):
             "opts": self.model._meta,
             "original": payment,
             "form": form,
-            "cancel_url": reverse(
-                "admin:payments_payment_change", args=(payment.pk,)
-            ),
+            "cancel_url": reverse("admin:payments_payment_change", args=(payment.pk,)),
         }
         return TemplateResponse(
             request,

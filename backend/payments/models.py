@@ -54,7 +54,10 @@ class Payment(models.Model):
         NOT_STARTED = "not_started", "Not started"
         ELIGIBILITY_CHECK = "eligibility_check", "Eligibility check"
         CREATE_REQUEST_SENT = "create_request_sent", "Create request sent"
-        AUTHORITY_OR_TOKEN_RECEIVED = "authority_or_token_received", "Gateway handle received"
+        AUTHORITY_OR_TOKEN_RECEIVED = (
+            "authority_or_token_received",
+            "Gateway handle received",
+        )
 
     class Gateway(models.TextChoices):
         ZARINPAL = "zarinpal", "ZarinPal"
@@ -117,13 +120,17 @@ class Payment(models.Model):
     fee_type = models.CharField(max_length=50, blank=True, default="")
     gateway_response = models.JSONField(default=dict, blank=True)
     manual_review_required = models.BooleanField(default=False)
-    last_reconciliation_outcome = models.CharField(max_length=64, blank=True, default="")
+    last_reconciliation_outcome = models.CharField(
+        max_length=64, blank=True, default=""
+    )
     last_reconciled_at = models.DateTimeField(blank=True, null=True)
     provider_operation_token = models.UUIDField(blank=True, null=True)
     provider_operation_lease_until = models.DateTimeField(blank=True, null=True)
     provider_operation_stage = models.CharField(max_length=32, blank=True, default="")
     manual_resolution_reason = models.CharField(max_length=500, blank=True, default="")
-    manual_resolution_evidence = models.CharField(max_length=1000, blank=True, default="")
+    manual_resolution_evidence = models.CharField(
+        max_length=1000, blank=True, default=""
+    )
     manual_resolved_at = models.DateTimeField(blank=True, null=True)
     manual_resolved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

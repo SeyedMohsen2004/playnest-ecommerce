@@ -32,7 +32,9 @@ def provider_settings(settings):
     settings.TOROBPAY_USERNAME = "test-user"
     settings.TOROBPAY_PASSWORD = "test-password"
     settings.TOROBPAY_BASE_URL = "https://cpg.torobpay.com"
-    settings.TOROBPAY_RETURN_URL = "https://api.example.test/payments/torobpay/callback/"
+    settings.TOROBPAY_RETURN_URL = (
+        "https://api.example.test/payments/torobpay/callback/"
+    )
 
 
 @pytest.fixture
@@ -93,7 +95,9 @@ def _callback(payment, state="OK"):
     )
 
 
-def test_two_simultaneous_callbacks_issue_one_provider_operation_sequence(torob_payment):
+def test_two_simultaneous_callbacks_issue_one_provider_operation_sequence(
+    torob_payment,
+):
     entered_status = Event()
     release_status = Event()
     status_results = iter(
@@ -122,7 +126,9 @@ def test_two_simultaneous_callbacks_issue_one_provider_operation_sequence(torob_
         ) as settle,
     ):
         with ThreadPoolExecutor(max_workers=1) as pool:
-            callback_future = pool.submit(_call_in_worker, lambda: _callback(torob_payment))
+            callback_future = pool.submit(
+                _call_in_worker, lambda: _callback(torob_payment)
+            )
             assert entered_status.wait(10)
             concurrent_response = _callback(torob_payment)
             release_status.set()
@@ -134,12 +140,16 @@ def test_two_simultaneous_callbacks_issue_one_provider_operation_sequence(torob_
     assert torob_payment.status == Payment.Status.PAID
     assert torob_payment.order.status == Order.Status.PAID
     assert torob_payment.provider_transaction_id == "provider-001"
-    assert status_call.call_count == 2  # initial status and post-settlement confirmation
+    assert (
+        status_call.call_count == 2
+    )  # initial status and post-settlement confirmation
     verify.assert_called_once_with("private-test-token")
     settle.assert_called_once_with("private-test-token")
 
 
-def test_callback_racing_reconciliation_does_not_duplicate_provider_calls(torob_payment):
+def test_callback_racing_reconciliation_does_not_duplicate_provider_calls(
+    torob_payment,
+):
     entered_status = Event()
     release_status = Event()
 
@@ -172,7 +182,9 @@ def test_callback_racing_reconciliation_does_not_duplicate_provider_calls(torob_
     settle.assert_not_called()
 
 
-def test_two_reconciliation_workers_cannot_both_claim_provider_operations(torob_payment):
+def test_two_reconciliation_workers_cannot_both_claim_provider_operations(
+    torob_payment,
+):
     entered_status = Event()
     release_status = Event()
 
@@ -251,15 +263,20 @@ def test_expired_claim_is_fenced_from_stale_observation_and_stage_write(torob_pa
     new_owner = _claim_provider_operation(torob_payment.pk)
     assert new_owner is not None and new_owner != stale_owner
 
-    assert _record_reconciliation_observation(
-        torob_payment.pk, "STALE_STATUS", stale_owner
-    ) is None
-    assert _set_provider_operation_stage(
-        torob_payment.pk, stale_owner, "settlement_sent"
-    ) is False
-    assert _set_provider_operation_stage(
-        torob_payment.pk, new_owner, "verify_sent"
-    ) is True
+    assert (
+        _record_reconciliation_observation(
+            torob_payment.pk, "STALE_STATUS", stale_owner
+        )
+        is None
+    )
+    assert (
+        _set_provider_operation_stage(torob_payment.pk, stale_owner, "settlement_sent")
+        is False
+    )
+    assert (
+        _set_provider_operation_stage(torob_payment.pk, new_owner, "verify_sent")
+        is True
+    )
     torob_payment.refresh_from_db()
     assert torob_payment.last_reconciliation_outcome == ""
     assert torob_payment.provider_operation_stage == "verify_sent"
@@ -341,7 +358,9 @@ def test_active_provider_lease_blocks_manual_resolution(client, torob_payment):
     assert torob_payment.provider_operation_token == owner
 
 
-def test_admin_cannot_close_attempt_with_confirmed_verify_evidence(client, torob_payment):
+def test_admin_cannot_close_attempt_with_confirmed_verify_evidence(
+    client, torob_payment
+):
     staff = User.objects.create_superuser(
         phone_number="09120000323", password="StrongPass!42"
     )
@@ -385,7 +404,9 @@ def test_admin_cannot_close_attempt_after_ambiguous_provider_mutation(
     assert torob_payment.provider_operation_stage == "settlement_sent"
 
 
-def test_failed_uncertain_attempt_can_recover_from_authoritative_settlement(torob_payment):
+def test_failed_uncertain_attempt_can_recover_from_authoritative_settlement(
+    torob_payment,
+):
     torob_payment.status = Payment.Status.FAILED
     torob_payment.attempt_lifecycle = Payment.AttemptLifecycle.UNCERTAIN
     torob_payment.save(update_fields=("status", "attempt_lifecycle"))

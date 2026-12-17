@@ -227,7 +227,9 @@ def test_unknown_authority_redirects_without_verify(client):
     verify.assert_not_called()
 
 
-def test_nok_stays_unresolved_without_verify_or_touching_order(client, payment, product, user):
+def test_nok_stays_unresolved_without_verify_or_touching_order(
+    client, payment, product, user
+):
     cart = Cart.objects.create(user=user)
     item = CartItem.objects.create(cart=cart, product=product, quantity=4)
 
@@ -771,7 +773,9 @@ def test_admin_resolution_requires_staff_and_records_provider_evidence(
             "manual_review_required",
         )
     )
-    resolve_url = reverse("admin:payments_payment_resolve_uncertain", args=(payment.pk,))
+    resolve_url = reverse(
+        "admin:payments_payment_resolve_uncertain", args=(payment.pk,)
+    )
 
     client.force_login(user)
     unauthorized = client.post(

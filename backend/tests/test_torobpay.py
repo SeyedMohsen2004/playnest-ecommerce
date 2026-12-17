@@ -280,7 +280,9 @@ def test_callback_verifies_settles_and_finalizes_only_after_provider_success(
     settled_status = TorobPayOperationResult("provider-001", "SETTLE", 2_450_000)
     operation = TorobPayOperationResult("provider-001")
     with (
-        patch.object(TorobPayService, "status", side_effect=(status_result, settled_status)),
+        patch.object(
+            TorobPayService, "status", side_effect=(status_result, settled_status)
+        ),
         patch.object(TorobPayService, "verify", return_value=operation) as verify,
         patch.object(TorobPayService, "settle", return_value=operation) as settle,
     ):
@@ -367,20 +369,16 @@ def test_failed_callback_keeps_ambiguous_pending_attempt_unresolved(
     settle.assert_not_called()
 
 
-def test_legacy_failed_but_uncertain_attempt_is_still_reconciled(
-    client, torob_payment
-):
+def test_legacy_failed_but_uncertain_attempt_is_still_reconciled(client, torob_payment):
     torob_payment.status = Payment.Status.FAILED
     torob_payment.attempt_lifecycle = Payment.AttemptLifecycle.UNCERTAIN
     torob_payment.gateway_token = "private-payment-token"
-    torob_payment.save(
-        update_fields=("status", "attempt_lifecycle", "gateway_token")
-    )
+    torob_payment.save(update_fields=("status", "attempt_lifecycle", "gateway_token"))
     with (
         patch.object(
             TorobPayService,
             "status",
-        return_value=TorobPayOperationResult("provider-001", "PENDING", 2_450_000),
+            return_value=TorobPayOperationResult("provider-001", "PENDING", 2_450_000),
         ),
         patch.object(
             TorobPayService,
@@ -532,13 +530,15 @@ def test_verify_evidence_is_persisted_and_ambiguous_settlement_is_not_retried(
     assert torob_payment.provider_transaction_id == "provider-001"
     assert torob_payment.provider_operation_stage == "settlement_sent"
 
-    with patch.object(
-        TorobPayService,
-        "status",
-        return_value=TorobPayOperationResult("provider-001", "VERIFY", 2_450_000),
-    ), patch.object(TorobPayService, "settle") as retry_settlement, patch.object(
-        TorobPayService, "revert"
-    ) as retry_revert:
+    with (
+        patch.object(
+            TorobPayService,
+            "status",
+            return_value=TorobPayOperationResult("provider-001", "VERIFY", 2_450_000),
+        ),
+        patch.object(TorobPayService, "settle") as retry_settlement,
+        patch.object(TorobPayService, "revert") as retry_revert,
+    ):
         assert revert_torobpay_payment(torob_payment.pk) == ("UNRESOLVED", None)
 
     settle.assert_called_once_with("private-payment-token")
