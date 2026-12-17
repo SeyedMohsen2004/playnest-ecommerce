@@ -292,7 +292,16 @@ class OrderSerializer(serializers.ModelSerializer):
         return obj._latest_payment_cache
 
     def get_can_retry_payment(self, obj) -> bool:
-        return obj.status in (Order.Status.PENDING, Order.Status.PAYMENT_FAILED)
+        if obj.status not in (Order.Status.PENDING, Order.Status.PAYMENT_FAILED):
+            return False
+        from payments.models import Payment
+
+        return not obj.payments.filter(
+            attempt_lifecycle__in=(
+                Payment.AttemptLifecycle.OPEN,
+                Payment.AttemptLifecycle.UNCERTAIN,
+            )
+        ).exists()
 
     def get_can_cancel(self, obj) -> bool:
         return obj.status in (Order.Status.PENDING, Order.Status.PAYMENT_FAILED)
@@ -335,6 +344,10 @@ class OrderShippingSerializer(serializers.ModelSerializer):
 class CheckoutSerializer(serializers.Serializer):
     shipping_address = serializers.CharField()
     postal_code = serializers.CharField(max_length=20)
+    shipping_city = serializers.CharField(max_length=100, required=False, default="")
+    shipping_province = serializers.CharField(
+        max_length=100, required=False, default=""
+    )
     recipient_name = serializers.CharField(max_length=255)
     recipient_phone = serializers.CharField(max_length=20)
     shipping_zone = serializers.ChoiceField(choices=Order.ShippingZone.choices)

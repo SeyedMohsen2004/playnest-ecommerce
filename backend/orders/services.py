@@ -301,6 +301,8 @@ def checkout_cart(
     user,
     shipping_address,
     postal_code,
+    shipping_city,
+    shipping_province,
     recipient_name,
     recipient_phone,
     shipping_zone,
@@ -394,6 +396,8 @@ def checkout_cart(
         postal_code=postal_code,
         recipient_name=recipient_name,
         recipient_phone=recipient_phone,
+        shipping_city=shipping_city,
+        shipping_province=shipping_province,
     )
     OrderItem.objects.bulk_create(
         [OrderItem(order=order, **line) for line in order_lines]
@@ -429,9 +433,27 @@ def cancel_order(order_id):
     ]
     for payment in pending_payments:
         payment.status = Payment.Status.CANCELLED
+        if (
+            payment.request_stage
+            in (
+                Payment.RequestStage.CREATE_REQUEST_SENT,
+                Payment.RequestStage.AUTHORITY_OR_TOKEN_RECEIVED,
+            )
+            or payment.authority
+            or payment.gateway_token
+        ):
+            # Local cancellation cannot invalidate a provider authority/token.
+            payment.attempt_lifecycle = Payment.AttemptLifecycle.UNCERTAIN
+            payment.manual_review_required = True
+        else:
+            payment.attempt_lifecycle = Payment.AttemptLifecycle.TERMINAL
+            payment.manual_review_required = False
         payment.updated_at = now
     if pending_payments:
-        Payment.objects.bulk_update(pending_payments, ("status", "updated_at"))
+        Payment.objects.bulk_update(
+            pending_payments,
+            ("status", "attempt_lifecycle", "manual_review_required", "updated_at"),
+        )
 
     if redemption is not None and redemption.state == CouponRedemption.State.RESERVED:
         redemption.state = CouponRedemption.State.RELEASED

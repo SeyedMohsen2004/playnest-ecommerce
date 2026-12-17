@@ -8,6 +8,9 @@ an opt-in production deployment workflow.
 - [Commerce Transaction Boundaries](commerce-domain.md) documents order and
   payment invariants, canonical row-lock ordering, coupon reservations,
   idempotency, and manual-review behavior.
+- [Payment Methods and Financial Rules](payments.md) documents payment methods,
+  discount snapshots, Toman/Rial conversion, TorobPay setup, lifecycle, and
+  reconciliation requirements.
 - [Authentication and Browser Sessions](authentication.md) documents direct
   SMS OTP registration/password recovery, hashed OTP rules, login throttling,
   HttpOnly refresh cookies, logout revocation, and CSRF handling.

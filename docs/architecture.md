@@ -35,7 +35,7 @@ deployment.
 | `accounts` | Custom phone-number users, SMS OTP registration/password recovery, login controls, JWT browser sessions, logout revocation, and profile API. |
 | `products` | Catalog, categories, brands, product images, homepage placement, filtering, wishlist, and reviews. |
 | `orders` | Cart, checkout, order snapshots, coupons, shipping settings, ownership rules, and fulfilment state. |
-| `payments` | ZarinPal requests, callback validation, server-side verification, safe public serialization, and payment finalization. |
+| `payments` | Zarinpal and TorobPay requests, eligibility, callback validation, server-side verification/settlement, safe public serialization, and shared payment finalization. |
 | `core` | Health endpoint and local development seed command. |
 | `config` | Django settings, URL routing, OpenAPI configuration, and WSGI/ASGI entry points. |
 
@@ -99,18 +99,21 @@ operator action instead of silently forcing an unsafe state.
 1. An authenticated customer requests payment for an order they own. Staff
    access follows explicit permission rules.
 2. The API checks that the order is payable and revalidates stock.
-3. A pending payment is created or reused under a uniqueness constraint.
-4. The backend requests a payment from ZarinPal using the server-held merchant
-   configuration and returns a customer-safe payment URL.
-5. ZarinPal redirects the browser to the public callback with an opaque
-   authority and callback status.
-6. The backend validates callback inputs, loads the stored payment, and verifies
-   the stored authority and amount with ZarinPal.
-7. A verified payment is finalized transactionally and the browser receives an
-   HTTP redirect to a safe frontend success or failure page.
+3. The customer selects a gateway and the backend snapshots the method-specific
+   price, coupon discount, online payment discount, and shipping amount.
+4. A pending payment is created or reused under a uniqueness constraint.
+5. Zarinpal requests use the server-held merchant configuration. TorobPay
+   requests first recheck Rials-based eligibility, then create a documented
+   `ONLINE_CREDIT` token from saved order data.
+6. The provider redirects/posts to its gateway-specific public callback. The
+   backend checks the local attempt, reported amount, and authoritative provider
+   state. TorobPay requires Verify followed by Settlement before finalization.
+7. A verified payment is finalized transactionally through the shared order
+   service and the browser receives a safe frontend redirect.
 
-The public payment serializer excludes authority values, card hashes, raw
-gateway responses, private gateway messages, and internal verification fields.
+The public payment serializer excludes authority values, gateway/payment
+tokens, card hashes, raw gateway responses, private gateway messages, and
+internal verification fields.
 The legacy manual verification endpoint returns HTTP 410 and cannot mark a
 payment as paid.
 
@@ -126,6 +129,8 @@ manual review; inventory and cart data are not falsely finalized. Cancelled or
 already-fulfilling orders are protected from unsafe downgrades or repeated stock
 changes.
 
+The method-specific amounts and TorobPay reconciliation/cancellation
+limitations are documented in [Payment Methods and Financial Rules](payments.md).
 The precise transaction boundaries, canonical database lock order, coupon
 reservation lifecycle, and late-callback behavior are documented in
 [Commerce Transaction Boundaries](commerce-domain.md).

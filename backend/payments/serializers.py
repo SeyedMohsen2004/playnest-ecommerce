@@ -26,7 +26,14 @@ class PaymentSerializer(serializers.ModelSerializer):
             "order",
             "gateway",
             "amount",
+            "subtotal_amount",
+            "coupon_discount_amount",
+            "online_discount_percentage",
+            "online_discount_amount",
+            "shipping_amount",
             "status",
+            "attempt_lifecycle",
+            "request_stage",
             "ref_id",
             "card_pan",
             "payment_url",
@@ -39,7 +46,11 @@ class PaymentSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.URLField(allow_null=True))
     def get_payment_url(self, obj):
-        if obj.status == Payment.Status.PENDING and obj.authority:
+        if (
+            obj.status == Payment.Status.PENDING
+            and obj.attempt_lifecycle == Payment.AttemptLifecycle.OPEN
+            and (obj.authority or obj.gateway_token)
+        ):
             return payment_url(obj)
         return None
 
@@ -50,6 +61,9 @@ class PaymentSerializer(serializers.ModelSerializer):
 
 class PaymentRequestSerializer(serializers.Serializer):
     order_id = serializers.IntegerField(min_value=1)
+    gateway = serializers.ChoiceField(
+        choices=Payment.Gateway.choices, default=Payment.Gateway.ZARINPAL
+    )
 
     def validate_order_id(self, value):
         request = self.context["request"]
@@ -108,7 +122,9 @@ class PaymentRequestSerializer(serializers.Serializer):
 
     def create(self, validated_data):
         try:
-            payment = prepare_payment_attempt(self.order.pk)
+            payment = prepare_payment_attempt(
+                self.order.pk, self.validated_data["gateway"]
+            )
         except PaymentStockUnavailable as exc:
             raise serializers.ValidationError(
                 {

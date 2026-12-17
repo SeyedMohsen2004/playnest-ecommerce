@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 import requests
@@ -111,11 +112,11 @@ class ZarinPalService:
             self.SANDBOX_ENDPOINTS if self.sandbox else self.PRODUCTION_ENDPOINTS
         )
 
-    def create_payment(self, order) -> PaymentCreationResult:
+    def create_payment(self, order, *, amount=None) -> PaymentCreationResult:
         self._validate_merchant_id()
         payload = {
             "merchant_id": self.merchant_id,
-            "amount": int(order.total_amount),
+            "amount": int(order.total_amount if amount is None else amount),
             "currency": "IRT",
             "description": f"Order #{order.id}",
             "callback_url": self.callback_url,
@@ -127,10 +128,11 @@ class ZarinPalService:
         }
         response_data = self._post(self.endpoints.request_url, payload)
         data = self._extract_success_data(response_data, expected_codes=(100,))
-        authority = str(data.get("authority") or "").strip()
-        if not authority:
+        raw_authority = data.get("authority")
+        authority = str(raw_authority or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", authority):
             raise ZarinPalError(
-                "ZarinPal did not return a payment authority.",
+                "ZarinPal returned an invalid payment authority.",
                 code=self._normalize_int(data.get("code")),
                 gateway_response=response_data,
             )
@@ -198,6 +200,7 @@ class ZarinPalService:
                 json=payload,
                 headers=self.JSON_HEADERS,
                 timeout=self.TIMEOUT_SECONDS,
+                allow_redirects=False,
             )
         except requests.Timeout as exc:
             raise ZarinPalTransportError("ZarinPal request timed out.") from exc

@@ -255,6 +255,8 @@ export type Order = {
   shipping_cost: number;
   total_amount: number;
   shipping_address: string;
+  shipping_city?: string;
+  shipping_province?: string;
   postal_code: string;
   recipient_name: string;
   recipient_phone: string;
@@ -266,6 +268,8 @@ export type Order = {
 export type CheckoutPayload = {
   shipping_address: string;
   postal_code: string;
+  shipping_city: string;
+  shipping_province: string;
   recipient_name: string;
   recipient_phone: string;
   shipping_zone: ShippingZone;
@@ -296,9 +300,15 @@ export type CouponPreviewResponse = {
 export type Payment = {
   id: number;
   order: number | Order;
-  gateway: "zarinpal";
+  gateway: "zarinpal" | "torobpay";
   amount: number;
+  coupon_discount_amount: number;
+  online_discount_percentage: number;
+  online_discount_amount: number;
+  shipping_amount: number;
   status: "pending" | "paid" | "failed" | "cancelled";
+  attempt_lifecycle: "open" | "uncertain" | "terminal";
+  request_stage: "not_started" | "eligibility_check" | "create_request_sent" | "authority_or_token_received";
   ref_id: string | null;
   card_pan: string | null;
   payment_url?: string | null;
@@ -306,4 +316,27 @@ export type Payment = {
   updated_at: string;
   paid_at: string | null;
   verified_at: string | null;
+};
+
+export type PaymentQuote = {
+  subtotal_amount: number;
+  coupon_discount_amount: number;
+  online_discount_percentage: number;
+  online_discount_amount: number;
+  shipping_amount: number;
+  total_amount: number;
+  available: boolean;
+};
+
+export type PaymentOptions = {
+  discount_percentage: number;
+  active_gateway?: "zarinpal" | "torobpay" | null;
+  active_attempt_lifecycle?: "open" | "uncertain" | "terminal" | null;
+  active_request_stage?: Payment["request_stage"] | null;
+  zarinpal: PaymentQuote;
+  torobpay: PaymentQuote & {
+    eligible: boolean;
+    title_message: string;
+    description: string;
+  };
 };

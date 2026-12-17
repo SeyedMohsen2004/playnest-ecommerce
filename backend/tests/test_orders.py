@@ -392,6 +392,24 @@ def test_user_retrieves_order_detail_with_items_and_product_image(
     )
 
 
+def test_open_payment_attempt_is_not_presented_as_retryable(client, user, product):
+    order = create_order(user, product)
+    Payment.objects.create(
+        user=user,
+        order=order,
+        amount=order.total_amount,
+        attempt_lifecycle=Payment.AttemptLifecycle.OPEN,
+    )
+
+    response = client.get(
+        reverse("orders:order-detail", args=(order.id,)),
+        **auth(user),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["can_retry_payment"] is False
+
+
 def test_paid_order_cannot_retry_payment(client, user, product):
     order = create_order(user, product)
     order.status = Order.Status.PAID

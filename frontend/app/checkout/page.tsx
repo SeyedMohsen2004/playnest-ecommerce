@@ -38,6 +38,8 @@ type CheckoutFormData = {
   recipient_name: string;
   recipient_phone: string;
   postal_code: string;
+  shipping_city: string;
+  shipping_province: string;
   shipping_address: string;
   shipping_zone: ShippingZone | "";
   coupon_code: string;
@@ -49,6 +51,8 @@ const initialFormData: CheckoutFormData = {
   recipient_name: "",
   recipient_phone: "",
   postal_code: "",
+  shipping_city: "",
+  shipping_province: "",
   shipping_address: "",
   shipping_zone: "",
   coupon_code: "",
@@ -236,6 +240,8 @@ export default function CheckoutPage() {
       const response = await createCheckoutOrder(accessToken, {
         shipping_address: formData.shipping_address.trim(),
         postal_code: normalizeDigits(formData.postal_code).trim(),
+        shipping_city: formData.shipping_city.trim(),
+        shipping_province: formData.shipping_province.trim(),
         recipient_name: formData.recipient_name.trim(),
         recipient_phone: normalizeDigits(formData.recipient_phone).trim(),
         shipping_zone: formData.shipping_zone,
@@ -330,6 +336,20 @@ export default function CheckoutPage() {
                   }
                   placeholder="1234567890"
                   value={formData.postal_code}
+                />
+                <Field
+                  error={validationErrors.shipping_city}
+                  label="شهر"
+                  onChange={(event) => updateField("shipping_city", event.target.value)}
+                  placeholder="شهر محل سکونت"
+                  value={formData.shipping_city}
+                />
+                <Field
+                  error={validationErrors.shipping_province}
+                  label="استان"
+                  onChange={(event) => updateField("shipping_province", event.target.value)}
+                  placeholder="استان محل سکونت"
+                  value={formData.shipping_province}
                 />
                 <div>
                   <Field
@@ -641,6 +661,9 @@ function validateCheckoutForm(formData: CheckoutFormData) {
   if (!formData.shipping_address.trim()) {
     errors.shipping_address = "آدرس کامل ارسال الزامی است.";
   }
+
+  if (!formData.shipping_city.trim()) errors.shipping_city = "شهر الزامی است.";
+  if (!formData.shipping_province.trim()) errors.shipping_province = "استان الزامی است.";
 
   if (!formData.shipping_zone) {
     errors.shipping_zone = "انتخاب محدوده ارسال الزامی است.";

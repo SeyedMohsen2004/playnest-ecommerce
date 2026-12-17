@@ -219,6 +219,8 @@ class Order(models.Model):
     postal_code = models.CharField(max_length=20)
     recipient_name = models.CharField(max_length=255)
     recipient_phone = models.CharField(max_length=20)
+    shipping_city = models.CharField(max_length=100, blank=True, default="")
+    shipping_province = models.CharField(max_length=100, blank=True, default="")
     postal_tracking_code = models.CharField(
         "کد رهگیری پستی",
         max_length=100,

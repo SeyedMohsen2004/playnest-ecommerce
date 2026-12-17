@@ -237,7 +237,7 @@ def test_concurrent_delivery_and_tracking_edit_preserve_state(owner):
 def test_upgrade_preserves_historical_order():
     connection = connections["default"]
     old = [("orders", "0013_coupon_per_user_usage_limit")]
-    latest = [("orders", "0014_order_postal_tracking_code")]
+    latest = [("orders", "0015_order_shipping_city_province")]
     executor = MigrationExecutor(connection)
     executor.migrate(old)
     try:
@@ -259,5 +259,7 @@ def test_upgrade_preserves_historical_order():
         assert restored.status == "delivered"
         assert restored.user_id == user.pk
         assert restored.postal_tracking_code == ""
+        assert restored.shipping_city == ""
+        assert restored.shipping_province == ""
     finally:
         MigrationExecutor(connection).migrate(latest)
