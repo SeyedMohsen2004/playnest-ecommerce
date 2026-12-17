@@ -11,8 +11,12 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from django.views.decorators.csrf import csrf_exempt
+from django.utils.decorators import method_decorator
 
+from orders.models import Order
 from payments.models import Payment
+from payments.pricing import calculate_payment_quote
 from payments.serializers import (
     LegacyPaymentVerificationResponseSerializer,
     PaymentRequestSerializer,
@@ -20,8 +24,9 @@ from payments.serializers import (
 )
 from payments.services import (
     finalize_verified_payment,
-    record_failed_callback,
     record_verification_uncertainty,
+    reconcile_torobpay_payment,
+    revert_torobpay_payment,
 )
 from payments.services.zarinpal import (
     ZarinPalError,
@@ -29,6 +34,8 @@ from payments.services.zarinpal import (
     ZarinPalTransportError,
     ZarinPalVerificationError,
 )
+from payments.services.torobpay import TorobPayError, TorobPayService
+from payments.services import toman_to_rial
 
 logger = logging.getLogger(__name__)
 AUTHORITY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
@@ -70,6 +77,95 @@ class PaymentRequestView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
+
+
+class PaymentOptionsView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request):
+        order_id = request.query_params.get("order_id")
+        try:
+            order = Order.objects.prefetch_related("items").get(pk=order_id)
+        except (Order.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "سفارش پیدا نشد."}, status=404)
+        if not request.user.is_staff and order.user_id != request.user.id:
+            return Response({"detail": "دسترسی به این سفارش مجاز نیست."}, status=403)
+        active = order.payments.filter(
+            attempt_lifecycle__in=(
+                Payment.AttemptLifecycle.OPEN,
+                Payment.AttemptLifecycle.UNCERTAIN,
+            )
+        ).first()
+        if active is not None:
+            subtotal = active.subtotal_amount
+            coupon_discount = active.coupon_discount_amount
+            quote_data = {
+                "subtotal_amount": subtotal,
+                "coupon_discount_amount": coupon_discount,
+                "online_discount_percentage": active.online_discount_percentage,
+                "online_discount_amount": active.online_discount_amount,
+                "shipping_amount": active.shipping_amount,
+                "total_amount": active.amount,
+                "available": True,
+            }
+            torob_data = {
+                **quote_data,
+                "online_discount_percentage": 0,
+                "online_discount_amount": 0,
+                "eligible": active.gateway == Payment.Gateway.TOROBPAY,
+                "title_message": "",
+                "description": "",
+                "available": active.gateway == Payment.Gateway.TOROBPAY,
+            }
+            return Response(
+                {
+                    "discount_percentage": active.online_discount_percentage,
+                    "active_gateway": active.gateway,
+                    "active_attempt_lifecycle": active.attempt_lifecycle,
+                    "active_request_stage": active.request_stage,
+                    "zarinpal": {
+                        **quote_data,
+                        "available": active.gateway == Payment.Gateway.ZARINPAL,
+                    },
+                    "torobpay": torob_data,
+                }
+            )
+        zarin_quote = calculate_payment_quote(order, Payment.Gateway.ZARINPAL)
+        torob_quote = calculate_payment_quote(order, Payment.Gateway.TOROBPAY)
+        torob = {"eligible": False, "title_message": "", "description": ""}
+        if 200_000 <= toman_to_rial(torob_quote.total_amount) <= 1_000_000_000:
+            try:
+                torob = TorobPayService().eligible(
+                    toman_to_rial(torob_quote.total_amount), cache_ttl=20
+                )
+            except TorobPayError:
+                # Provider availability failures must hide the option.
+                pass
+        return Response(
+            {
+                "discount_percentage": zarin_quote.online_discount_percentage,
+                "active_attempt_lifecycle": None,
+                "active_request_stage": None,
+                "zarinpal": _quote_data(zarin_quote),
+                "torobpay": {
+                    **_quote_data(torob_quote),
+                    **torob,
+                    "available": torob["eligible"],
+                },
+            }
+        )
+
+
+def _quote_data(quote):
+    return {
+        "subtotal_amount": quote.subtotal_amount,
+        "coupon_discount_amount": quote.coupon_discount_amount,
+        "online_discount_percentage": quote.online_discount_percentage,
+        "online_discount_amount": quote.online_discount_amount,
+        "shipping_amount": quote.shipping_amount,
+        "total_amount": quote.total_amount,
+        "available": True,
+    }
 
 
 class ZarinPalCallbackView(APIView):
@@ -144,9 +240,15 @@ class ZarinPalCallbackView(APIView):
             return self._failure_redirect("payment_not_found")
 
         if gateway_status == "NOK":
-            record_failed_callback(payment.id, callback_status="NOK")
+            # NOK is an unauthenticated browser observation. Zarinpal does not
+            # document it as proof that the authority can never be paid.
+            record_verification_uncertainty(
+                payment.id,
+                callback_status="NOK",
+                gateway_message="ZarinPal returned a NOK browser callback; reconciliation is required.",
+            )
             return self._failure_redirect(
-                "cancelled_or_failed",
+                "verification_unavailable",
                 order_id=payment.order_id,
             )
 
@@ -158,17 +260,23 @@ class ZarinPalCallbackView(APIView):
                 )
             return self._success_redirect(payment)
 
+        record_verification_uncertainty(
+            payment.id,
+            callback_status="OK",
+            gateway_message="ZarinPal success callback received; server verification is pending.",
+        )
+
         try:
             verification = ZarinPalService().verify_payment(
                 authority=payment.authority,
                 amount=payment.amount,
             )
         except ZarinPalVerificationError as exc:
-            record_failed_callback(
+            record_verification_uncertainty(
                 payment.id,
                 callback_status="OK",
                 gateway_code=exc.code,
-                gateway_message=str(exc),
+                gateway_message="ZarinPal verification did not provide success confirmation.",
                 gateway_response=exc.gateway_response,
             )
             logger.warning(
@@ -261,3 +369,116 @@ class PaymentVerifyView(APIView):
             {"detail": "This legacy verification endpoint is no longer available."},
             status=status.HTTP_410_GONE,
         )
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class TorobPayCallbackView(APIView):
+    permission_classes = (AllowAny,)
+
+    def post(self, request):
+        transaction_id = str(request.data.get("transactionId") or "").strip()
+        state = str(request.data.get("state") or "").strip().upper()
+        raw_amount = request.data.get("amount")
+        if not transaction_id or not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,64}", transaction_id
+        ):
+            return _torob_redirect("payment_not_found")
+        payment = (
+            Payment.objects.select_related("order")
+            .filter(
+                transaction_id=transaction_id,
+                gateway=Payment.Gateway.TOROBPAY,
+            )
+            .first()
+        )
+        if payment is None:
+            return _torob_redirect("payment_not_found")
+        if not isinstance(raw_amount, (str, int)) or isinstance(raw_amount, bool):
+            return _torob_redirect("invalid_amount", payment.order_id)
+        amount_value = str(raw_amount)
+        if not re.fullmatch(r"[0-9]{1,12}", amount_value):
+            return _torob_redirect("invalid_amount", payment.order_id)
+        amount = int(amount_value)
+        if amount != toman_to_rial(payment.amount):
+            logger.warning(
+                "TorobPay callback amount did not match local payment.",
+                extra={"payment_id": payment.pk},
+            )
+            return _torob_redirect("invalid_amount", payment.order_id)
+        if state == "FAILED":
+            if payment.status == Payment.Status.PAID:
+                return _torob_redirect("success", payment.order_id)
+            if (
+                payment.status == Payment.Status.FAILED
+                and payment.attempt_lifecycle == Payment.AttemptLifecycle.TERMINAL
+            ):
+                return _torob_redirect("cancelled_or_failed", payment.order_id)
+            if not payment.gateway_token:
+                record_verification_uncertainty(
+                    payment.pk,
+                    callback_status="FAILED",
+                    gateway_message="TorobPay payment token is unavailable.",
+                )
+                return _torob_redirect("verification_unavailable", payment.order_id)
+            try:
+                outcome, finalized = revert_torobpay_payment(payment.pk)
+            except (TorobPayError, DjangoValidationError):
+                logger.warning(
+                    "TorobPay failed callback could not be reconciled.",
+                    extra={"payment_id": payment.pk, "order_id": payment.order_id},
+                )
+                return _torob_redirect("verification_unavailable", payment.order_id)
+            if outcome == "REVERT":
+                return _torob_redirect("cancelled_or_failed", payment.order_id)
+            if outcome == "PAID":
+                return _torob_redirect("success", payment.order_id)
+            if outcome == "SETTLE" and finalized is not None:
+                return _torob_redirect(
+                    "success" if finalized.order_paid else finalized.reason,
+                    payment.order_id,
+                )
+            return _torob_redirect("verification_unavailable", payment.order_id)
+        if state != "OK":
+            return _torob_redirect("invalid_callback_status", payment.order_id)
+        if payment.status == Payment.Status.PAID:
+            if payment.order.requires_manual_review:
+                return _torob_redirect("manual_review", payment.order_id)
+            return _torob_redirect("success", payment.order_id)
+        if not payment.gateway_token:
+            record_verification_uncertainty(
+                payment.pk, gateway_message="TorobPay token is unavailable."
+            )
+            return _torob_redirect("verification_unavailable", payment.order_id)
+
+        record_verification_uncertainty(
+            payment.pk,
+            callback_status="OK",
+            gateway_message="TorobPay success callback received; provider verification is pending.",
+        )
+
+        try:
+            finalized = reconcile_torobpay_payment(payment.pk, allow_verify=True)
+        except (TorobPayError, DjangoValidationError):
+            logger.warning(
+                "TorobPay callback could not be reconciled.",
+                extra={"payment_id": payment.pk, "order_id": payment.order_id},
+            )
+            return _torob_redirect("verification_unavailable", payment.order_id)
+        if finalized is None:
+            return _torob_redirect("verification_unavailable", payment.order_id)
+        return _torob_redirect(
+            "success" if finalized.order_paid else finalized.reason, payment.order_id
+        )
+
+
+def _torob_redirect(reason, order_id=None):
+    path = "/payment/success" if reason == "success" else "/payment/failed"
+    query = urlencode(
+        {
+            key: value
+            for key, value in {"order_id": order_id, "reason": reason}.items()
+            if value
+        }
+    )
+    location = f"{settings.FRONTEND_BASE_URL.rstrip('/')}{path}"
+    return HttpResponseRedirect(f"{location}?{query}" if query else location)

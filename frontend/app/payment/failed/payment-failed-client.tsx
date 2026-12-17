@@ -1,6 +1,6 @@
 "use client";
 
-import { XCircle } from "lucide-react";
+import { CheckCircle2, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -35,6 +35,7 @@ export function PaymentFailedClient() {
   const [order, setOrder] = useState<Order | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRetrying, setIsRetrying] = useState(false);
+  const [retryConfirmed, setRetryConfirmed] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
   useEffect(() => {
@@ -73,7 +74,7 @@ export function PaymentFailedClient() {
   }, [isAuthenticated, isAuthLoading, orderId, reason]);
 
   async function handleRetry() {
-    if (!order) return;
+    if (!order || !retryConfirmed) return;
     const accessToken = getAccessToken();
     if (!accessToken) return;
 
@@ -97,12 +98,28 @@ export function PaymentFailedClient() {
 
   return (
     <ResultCard>
-      <XCircle className="mx-auto size-16 text-rose-600" aria-hidden="true" />
+      {authoritativePaid ? (
+        <CheckCircle2 className="mx-auto size-16 text-emerald-600" aria-hidden="true" />
+      ) : (
+        <XCircle className="mx-auto size-16 text-rose-600" aria-hidden="true" />
+      )}
       <h1 className="mt-5 text-3xl font-black text-ink dark:text-white">
-        پرداخت ناموفق بود
+        {authoritativePaid && order?.requires_manual_review
+          ? "پرداخت دریافت شد و سفارش در حال بررسی است"
+          : authoritativePaid
+            ? "پرداخت سفارش تأیید شده است"
+            : reason === "verification_unavailable"
+              ? "وضعیت پرداخت در حال بررسی است"
+              : "پرداخت ناموفق بود"}
       </h1>
       <p className="mt-3 text-sm leading-7 text-ink/60 dark:text-white/60">
-        سفارش شما ثبت شده اما پرداخت انجام نشده است.
+        {authoritativePaid && order?.requires_manual_review
+          ? "پرداخت در سرور ثبت شده است و سفارش برای بررسی دستی متوقف مانده است."
+          : authoritativePaid
+            ? "پرداخت در سرور تأیید شده است. وضعیت سفارش را از جزئیات سفارش دنبال کنید."
+            : reason === "verification_unavailable"
+          ? "نتیجه پرداخت هنوز از سوی درگاه به‌طور قطعی مشخص نشده است. از ثبت پرداخت جدید خودداری کنید؛ وضعیت سفارش پس از بررسی به‌روزرسانی می‌شود."
+              : "سفارش شما ثبت شده اما پرداخت انجام نشده است."}
       </p>
       <p className="mt-4 rounded-2xl bg-rose-50 px-4 py-3 text-sm font-bold leading-7 text-rose-700 dark:bg-rose-950/40 dark:text-rose-100">
         {authoritativePaid
@@ -116,14 +133,25 @@ export function PaymentFailedClient() {
       ) : null}
       <div className="mt-7 grid gap-3 sm:grid-cols-2">
         {order?.can_retry_payment ? (
-          <Button
-            disabled={isRetrying}
-            onClick={handleRetry}
-            type="button"
-            variant="coral"
-          >
-            {isRetrying ? "در حال انتقال..." : "تلاش مجدد برای پرداخت"}
-          </Button>
+          <div className="sm:col-span-2">
+            <label className="mb-3 flex cursor-pointer items-start gap-3 text-sm leading-6 text-ink/70 dark:text-white/70">
+              <input
+                checked={retryConfirmed}
+                className="mt-1 accent-coral"
+                onChange={(event) => setRetryConfirmed(event.target.checked)}
+                type="checkbox"
+              />
+              <span>روش پرداخت و مبلغ نهایی را برای تلاش دوباره تأیید می‌کنم.</span>
+            </label>
+            <Button
+              disabled={isRetrying || !retryConfirmed}
+              onClick={handleRetry}
+              type="button"
+              variant="coral"
+            >
+              {isRetrying ? "در حال انتقال..." : "تأیید و تلاش دوباره"}
+            </Button>
+          </div>
         ) : null}
         {Number.isFinite(orderId) && orderId > 0 ? (
           <Button asChild variant="outline">

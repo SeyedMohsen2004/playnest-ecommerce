@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
 from django.urls import reverse
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -11,6 +12,7 @@ from orders.models import Cart, CartItem, Coupon, Order, OrderItem
 from payments.models import Payment
 from payments.serializers import PaymentSerializer
 from payments.services import finalize_verified_payment
+from payments.services import prepare_payment_attempt
 from payments.services.zarinpal import (
     PaymentCreationResult,
     PaymentVerificationResult,
@@ -225,7 +227,7 @@ def test_unknown_authority_redirects_without_verify(client):
     verify.assert_not_called()
 
 
-def test_nok_does_not_verify_or_touch_stock_or_cart(client, payment, product, user):
+def test_nok_stays_unresolved_without_verify_or_touching_order(client, payment, product, user):
     cart = Cart.objects.create(user=user)
     item = CartItem.objects.create(cart=cart, product=product, quantity=4)
 
@@ -237,9 +239,10 @@ def test_nok_does_not_verify_or_touch_stock_or_cart(client, payment, product, us
     product.refresh_from_db()
     item.refresh_from_db()
     assert response.status_code == 302
-    assert "reason=cancelled_or_failed" in response.url
-    assert payment.status == Payment.Status.FAILED
-    assert payment.order.status == Order.Status.PAYMENT_FAILED
+    assert "reason=verification_unavailable" in response.url
+    assert payment.status == Payment.Status.PENDING
+    assert payment.attempt_lifecycle == Payment.AttemptLifecycle.UNCERTAIN
+    assert payment.order.status == Order.Status.PENDING
     assert product.stock == 10
     assert item.quantity == 4
     verify.assert_not_called()
@@ -415,7 +418,7 @@ def test_coupon_usage_increments_once_on_repeated_callback(client, payment, prod
     assert product.stock == 8
 
 
-def test_definite_verify_failure_marks_eligible_states_failed_without_cart_change(
+def test_verify_error_stays_unresolved_without_cart_change(
     client, payment, product, user
 ):
     cart = Cart.objects.create(user=user)
@@ -437,8 +440,9 @@ def test_definite_verify_failure_marks_eligible_states_failed_without_cart_chang
     product.refresh_from_db()
     item.refresh_from_db()
     assert "reason=verification_failed" in response.url
-    assert payment.status == Payment.Status.FAILED
-    assert payment.order.status == Order.Status.PAYMENT_FAILED
+    assert payment.status == Payment.Status.PENDING
+    assert payment.attempt_lifecycle == Payment.AttemptLifecycle.UNCERTAIN
+    assert payment.order.status == Order.Status.PENDING
     assert payment.gateway_code == -51
     assert product.stock == 10
     assert item.quantity == 2
@@ -608,12 +612,18 @@ def test_payment_request_uses_order_id_and_stores_new_authority(client, user, or
     assert response.json()["payment_url"].endswith("B" * 36)
 
 
-def test_payment_request_gateway_failure_is_safe_and_retryable(client, user, order):
+def test_payment_request_gateway_failure_is_safe_and_not_retried(client, user, order):
     with patch(
         "payments.services.ZarinPalService.create_payment",
         side_effect=ZarinPalError("Gateway request was rejected."),
-    ):
+    ) as create:
         response = client.post(
+            reverse("payments:request"),
+            {"order_id": order.id},
+            content_type="application/json",
+            **auth(user),
+        )
+        retry = client.post(
             reverse("payments:request"),
             {"order_id": order.id},
             content_type="application/json",
@@ -621,10 +631,13 @@ def test_payment_request_gateway_failure_is_safe_and_retryable(client, user, ord
         )
 
     payment = Payment.objects.get(order=order)
-    assert response.status_code == 400
-    assert response.json() == {"detail": ["Gateway request was rejected."]}
+    assert response.status_code == retry.status_code == 201
+    assert response.json()["attempt_lifecycle"] == "uncertain"
+    assert retry.json()["attempt_lifecycle"] == "uncertain"
+    assert create.call_count == 1
     assert payment.status == Payment.Status.PENDING
     assert payment.authority is None
+    assert payment.attempt_lifecycle == Payment.AttemptLifecycle.UNCERTAIN
     order.refresh_from_db()
     assert order.status == Order.Status.PENDING
 
@@ -694,6 +707,98 @@ def test_payment_request_rechecks_stock_before_gateway(client, user, order, prod
     create.assert_not_called()
 
 
+def test_ambiguous_zarinpal_create_is_not_retried(client, user, order):
+    with patch(
+        "payments.services.ZarinPalService.create_payment",
+        side_effect=ZarinPalTransportError("timeout"),
+    ) as create:
+        first = client.post(
+            reverse("payments:request"),
+            {"order_id": order.id, "gateway": "zarinpal"},
+            content_type="application/json",
+            **auth(user),
+        )
+        second = client.post(
+            reverse("payments:request"),
+            {"order_id": order.id, "gateway": "zarinpal"},
+            content_type="application/json",
+            **auth(user),
+        )
+
+    assert first.status_code == second.status_code == 201
+    assert first.json()["payment_url"] is None
+    assert first.json()["attempt_lifecycle"] == "uncertain"
+    assert second.json()["attempt_lifecycle"] == "uncertain"
+    assert create.call_count == 1
+    payment = Payment.objects.get(order=order)
+    assert payment.request_stage == Payment.RequestStage.CREATE_REQUEST_SENT
+    assert payment.status == Payment.Status.PENDING
+
+
+def test_one_unresolved_attempt_is_reused_and_database_enforced(user, order):
+    attempt = prepare_payment_attempt(order.pk, Payment.Gateway.ZARINPAL)
+    assert prepare_payment_attempt(order.pk, Payment.Gateway.ZARINPAL).pk == attempt.pk
+    with pytest.raises(DjangoValidationError):
+        prepare_payment_attempt(order.pk, Payment.Gateway.TOROBPAY)
+
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            Payment.objects.create(
+                user=user,
+                order=order,
+                gateway=Payment.Gateway.TOROBPAY,
+                amount=attempt.amount,
+                status=Payment.Status.FAILED,
+                attempt_lifecycle=Payment.AttemptLifecycle.UNCERTAIN,
+                request_stage=Payment.RequestStage.CREATE_REQUEST_SENT,
+                transaction_id="different-transaction-id",
+            )
+
+
+def test_admin_resolution_requires_staff_and_records_provider_evidence(
+    client, user, payment
+):
+    staff = User.objects.create_superuser(
+        phone_number="09120000999", password="StrongPassword!42"
+    )
+    payment.attempt_lifecycle = Payment.AttemptLifecycle.UNCERTAIN
+    payment.request_stage = Payment.RequestStage.CREATE_REQUEST_SENT
+    payment.manual_review_required = True
+    payment.save(
+        update_fields=(
+            "attempt_lifecycle",
+            "request_stage",
+            "manual_review_required",
+        )
+    )
+    resolve_url = reverse("admin:payments_payment_resolve_uncertain", args=(payment.pk,))
+
+    client.force_login(user)
+    unauthorized = client.post(
+        resolve_url,
+        {"reason": "Provider confirmed closed", "evidence": "case-123"},
+    )
+    assert unauthorized.status_code in (302, 403)
+    payment.refresh_from_db()
+    assert payment.attempt_lifecycle == Payment.AttemptLifecycle.UNCERTAIN
+
+    client.force_login(staff)
+    response = client.post(
+        resolve_url,
+        {"reason": "Provider confirmed closed", "evidence": "case-123"},
+    )
+
+    payment.refresh_from_db()
+    assert response.status_code == 302
+    assert payment.attempt_lifecycle == Payment.AttemptLifecycle.TERMINAL
+    assert payment.status == Payment.Status.FAILED
+    assert payment.manual_review_required is False
+    assert payment.manual_resolution_reason == "Provider confirmed closed"
+    assert payment.manual_resolution_evidence == "case-123"
+    assert payment.manual_resolved_by_id == staff.pk
+    assert payment.manual_resolved_at is not None
+
+
 def test_zarinpal_verify_sends_json_headers_and_normalizes_fields(settings):
     response = Mock(status_code=200)
     response.json.return_value = {
@@ -726,6 +831,7 @@ def test_zarinpal_verify_sends_json_headers_and_normalizes_fields(settings):
         },
         headers={"Accept": "application/json", "Content-Type": "application/json"},
         timeout=15,
+        allow_redirects=False,
     )
 
 
@@ -767,6 +873,7 @@ def test_zarinpal_create_payment_uses_order_snapshot_and_sanitizes_response(orde
         },
         headers={"Accept": "application/json", "Content-Type": "application/json"},
         timeout=15,
+        allow_redirects=False,
     )
 
 

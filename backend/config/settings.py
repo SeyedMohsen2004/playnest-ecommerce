@@ -239,6 +239,18 @@ ZARINPAL_CALLBACK_URL = config("ZARINPAL_CALLBACK_URL", default="").strip() or (
     if DEBUG
     else "https://ipaktoys.ir/api/v1/payments/zarinpal/callback/"
 )
+TOROBPAY_CLIENT_ID = config("TOROBPAY_CLIENT_ID", default="").strip()
+TOROBPAY_CLIENT_SECRET = config("TOROBPAY_CLIENT_SECRET", default="").strip()
+TOROBPAY_USERNAME = config("TOROBPAY_USERNAME", default="").strip()
+TOROBPAY_PASSWORD = config("TOROBPAY_PASSWORD", default="").strip()
+TOROBPAY_BASE_URL = (
+    config("TOROBPAY_BASE_URL", default="https://cpg.torobpay.com").strip().rstrip("/")
+)
+TOROBPAY_RETURN_URL = config("TOROBPAY_RETURN_URL", default="").strip() or (
+    "http://127.0.0.1:8000/api/v1/payments/torobpay/callback/"
+    if DEBUG
+    else "https://ipaktoys.ir/api/v1/payments/torobpay/callback/"
+)
 FRONTEND_BASE_URL = config("FRONTEND_BASE_URL", default="").strip() or (
     "http://localhost:3000" if DEBUG else "https://ipaktoys.ir"
 )

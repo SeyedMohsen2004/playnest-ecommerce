@@ -1,0 +1,11 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+{% block content %}
+  <p>Payment #{{ original.pk }} for order #{{ original.order_id }} will be marked terminal only after you independently verify the provider's final status and evidence. Entering a reference here is not proof of payment. This action never marks a payment as paid.</p>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="default">Record terminal resolution</button>
+    <a href="{{ cancel_url }}">Cancel</a>
+  </form>
+{% endblock %}

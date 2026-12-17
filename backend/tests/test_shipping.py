@@ -15,6 +15,15 @@ from products.models import Brand, Category, Product
 pytestmark = pytest.mark.django_db
 
 
+@pytest.fixture(autouse=True)
+def payment_gateway_settings(settings):
+    settings.ZARINPAL_MERCHANT_ID = "test-merchant"
+    settings.ZARINPAL_SANDBOX = True
+    settings.ZARINPAL_CALLBACK_URL = (
+        "https://api.example.invalid/api/v1/payments/zarinpal/callback/"
+    )
+
+
 @pytest.fixture
 def user():
     return User.objects.create_user(
@@ -333,7 +342,7 @@ def test_failed_callback_preserves_shipping_snapshot(client, settings, user, pro
 
     assert response.status_code == 302
     order.refresh_from_db()
-    assert order.status == Order.Status.PAYMENT_FAILED
+    assert order.status == Order.Status.PENDING
     assert order.shipping_zone == Order.ShippingZone.NATIONWIDE
     assert order.shipping_cost == 150_000
     assert order.total_amount == 1_150_000

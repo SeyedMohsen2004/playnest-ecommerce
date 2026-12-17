@@ -1,11 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier, Event
+from threading import Barrier, Event, local
 from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, close_old_connections, connections, transaction
 
+import payments.services as payment_services
 from accounts.models import User
 from orders.models import (
     Cart,
@@ -129,6 +130,8 @@ def checkout_for(user, *, coupon_code=""):
         recipient_name="Concurrent User",
         recipient_phone=user.phone_number,
         shipping_zone=Order.ShippingZone.TABRIZ,
+        shipping_city="Tabriz",
+        shipping_province="East Azerbaijan",
         coupon_code=coupon_code,
     )
 
@@ -147,6 +150,42 @@ def run_concurrently(*operations):
     with ThreadPoolExecutor(max_workers=len(operations)) as executor:
         futures = [executor.submit(run, operation) for operation in operations]
         return [future.result(timeout=20) for future in futures]
+
+
+def run_in_controlled_lock_order(first_name, first, second_name, second, payment_id):
+    """Run both transactions concurrently while forcing their order-row lock order."""
+    first_locked = Event()
+    second_waiting = Event()
+    current_operation = local()
+    original_lock = payment_services.lock_order_and_payments_for_payment
+
+    def ordered_lock(requested_payment_id):
+        if current_operation.name == first_name:
+            locked = original_lock(requested_payment_id)
+            first_locked.set()
+            assert second_waiting.wait(10)
+            return locked
+        assert current_operation.name == second_name
+        assert first_locked.wait(10)
+        second_waiting.set()
+        return original_lock(requested_payment_id)
+
+    def tagged(name, operation):
+        def invoke():
+            current_operation.name = name
+            return operation()
+
+        return invoke
+
+    with patch.object(
+        payment_services,
+        "lock_order_and_payments_for_payment",
+        side_effect=ordered_lock,
+    ):
+        return run_concurrently(
+            tagged(first_name, first),
+            tagged(second_name, second),
+        )
 
 
 def test_two_concurrent_cancellations_are_service_idempotent(product):
@@ -246,11 +285,10 @@ def test_failed_callback_racing_success_never_downgrades_paid_state(product):
             authority=payment.authority,
             verification=verification("failure-race"),
         ),
-        lambda: record_failed_callback(
+        lambda: record_verification_uncertainty(
             payment.id,
             callback_status="NOK",
-            gateway_code=-51,
-            gateway_message="Rejected",
+            gateway_message="ZarinPal NOK callback requires reconciliation.",
         ),
     )
 
@@ -259,6 +297,47 @@ def test_failed_callback_racing_success_never_downgrades_paid_state(product):
     product.refresh_from_db()
     assert payment.status == Payment.Status.PAID
     assert payment.ref_id == "failure-race"
+    assert order.status == Order.Status.PAID
+    assert order.stock_reduced is True
+    assert product.stock == 9
+
+
+@pytest.mark.parametrize(
+    ("first_name", "second_name"),
+    (("uncertainty", "success"), ("success", "uncertainty")),
+)
+def test_nok_uncertainty_and_verified_success_are_safe_in_both_lock_orders(
+    product, first_name, second_name
+):
+    user = create_user(40 if first_name == "uncertainty" else 41)
+    order = create_order(user, product)
+    payment = create_payment(user, order, f"R{first_name[0]}" * 18)
+
+    operations = {
+        "uncertainty": lambda: record_verification_uncertainty(
+            payment.id,
+            callback_status="NOK",
+            gateway_message="ZarinPal NOK callback requires reconciliation.",
+        ),
+        "success": lambda: finalize_verified_payment(
+            payment.id,
+            authority=payment.authority,
+            verification=verification("ordered-race"),
+        ),
+    }
+    run_in_controlled_lock_order(
+        first_name,
+        operations[first_name],
+        second_name,
+        operations[second_name],
+        payment.id,
+    )
+
+    payment.refresh_from_db()
+    order.refresh_from_db()
+    product.refresh_from_db()
+    assert payment.status == Payment.Status.PAID
+    assert payment.ref_id == "ordered-race"
     assert order.status == Order.Status.PAID
     assert order.stock_reduced is True
     assert product.stock == 9
@@ -565,11 +644,12 @@ def test_late_success_from_older_attempt_does_not_repeat_order_side_effects(prod
     product.refresh_from_db()
     coupon.refresh_from_db()
     cart_item.refresh_from_db()
-    assert first_payment.status == Payment.Status.PAID
+    assert first_payment.status == Payment.Status.FAILED
     assert second_payment.status == Payment.Status.PAID
     assert order.stock_reduced is True
     assert order.requires_manual_review is True
     assert late_result.requires_manual_review is True
+    assert first_payment.attempt_lifecycle == Payment.AttemptLifecycle.TERMINAL
     assert product.stock == 9
     assert coupon.used_count == 1
     assert order.coupon_redemption.state == CouponRedemption.State.CONSUMED
