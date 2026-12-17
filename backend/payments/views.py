@@ -245,7 +245,10 @@ class ZarinPalCallbackView(APIView):
             record_verification_uncertainty(
                 payment.id,
                 callback_status="NOK",
-                gateway_message="ZarinPal returned a NOK browser callback; reconciliation is required.",
+                gateway_message=(
+                    "ZarinPal returned a NOK browser callback; "
+                    "reconciliation is required."
+                ),
             )
             return self._failure_redirect(
                 "verification_unavailable",
@@ -263,7 +266,9 @@ class ZarinPalCallbackView(APIView):
         record_verification_uncertainty(
             payment.id,
             callback_status="OK",
-            gateway_message="ZarinPal success callback received; server verification is pending.",
+            gateway_message=(
+                "ZarinPal success callback received; server " "verification is pending."
+            ),
         )
 
         try:
@@ -276,7 +281,9 @@ class ZarinPalCallbackView(APIView):
                 payment.id,
                 callback_status="OK",
                 gateway_code=exc.code,
-                gateway_message="ZarinPal verification did not provide success confirmation.",
+                gateway_message=(
+                    "ZarinPal verification did not provide success " "confirmation."
+                ),
                 gateway_response=exc.gateway_response,
             )
             logger.warning(
@@ -453,7 +460,10 @@ class TorobPayCallbackView(APIView):
         record_verification_uncertainty(
             payment.pk,
             callback_status="OK",
-            gateway_message="TorobPay success callback received; provider verification is pending.",
+            gateway_message=(
+                "TorobPay success callback received; provider "
+                "verification is pending."
+            ),
         )
 
         try:

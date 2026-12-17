@@ -253,7 +253,11 @@ class PaymentAdmin(admin.ModelAdmin):
                         > timezone.now()
                     ):
                         raise ValidationError(
-                            "Provider reconciliation is active. Wait for it to finish before resolving this attempt."
+                            (
+                                "Provider reconciliation is active. "
+                                "Wait for it to finish before "
+                                "resolving this attempt."
+                            )
                         )
                     if locked_payment.provider_operation_stage in {
                         "verify_sent",
@@ -261,7 +265,11 @@ class PaymentAdmin(admin.ModelAdmin):
                         "revert_sent",
                     }:
                         raise ValidationError(
-                            "A provider operation may have completed. Reconcile authoritative provider status before resolving this attempt."
+                            (
+                                "A provider operation may have completed. Reconcile "
+                                "authoritative provider status "
+                                "before resolving this attempt."
+                            )
                         )
                     reason = form.cleaned_data["reason"].strip()
                     evidence = form.cleaned_data["evidence"].strip()
@@ -312,7 +320,10 @@ class PaymentAdmin(admin.ModelAdmin):
                 self.log_change(
                     request,
                     locked_payment,
-                    "Manually resolved uncertain payment using recorded provider evidence.",
+                    (
+                        "Manually resolved uncertain payment using recorded "
+                        "provider evidence."
+                    ),
                 )
                 self.message_user(
                     request, "Payment attempt recorded as terminal.", messages.SUCCESS
